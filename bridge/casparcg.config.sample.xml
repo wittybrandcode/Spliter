@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sample CasparCG Server 2.4+ configuration for ScenaFlow:
+  - Channel 1: 1080p50 (use 1080p6000 for 60fps streaming)
+  - Audio: 48kHz Stereo (mixed automatically across all NDI inputs)
+  - Output: Single NDI stream "SCENAFLOW-PGM" on the local network
+-->
+<configuration>
+  <paths>
+    <media-path>media/</media-path>
+    <log-path>log/</log-path>
+    <data-path>data/</data-path>
+    <template-path>template/</template-path>
+  </paths>
+
+  <lock-clear-phrase>secret</lock-clear-phrase>
+
+  <channels>
+    <channel>
+      <video-mode>1080p5000</video-mode>
+      <consumers>
+        <!-- Local preview window on operator PC (optional) -->
+        <screen>
+          <device>1</device>
+          <name>ScenaFlow Local Preview</name>
+          <width>1280</width>
+          <height>720</height>
+        </screen>
+
+        <!-- Primary single NDI Output carrying mixed video + 48kHz audio -->
+        <ndi>
+          <name>SCENAFLOW-PGM</name>
+          <allow-fields>false</allow-fields>
+        </ndi>
+      </consumers>
+    </channel>
+  </channels>
+
+  <controllers>
+    <tcp>
+      <port>5250</port>
+      <protocol>AMCP</protocol>
+    </tcp>
+  </controllers>
+
+  <amcp>
+    <media-server>
+      <host>localhost</host>
+      <port>8000</port>
+    </media-server>
+  </amcp>
+</configuration>

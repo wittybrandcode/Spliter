@@ -1,0 +1,47 @@
+appId: com.spliter.broadcast.studio
+productName: Spliter Broadcast Studio
+copyright: Copyright © 2026 Spliter
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - electron/**/*
+  - package.json
+  - "!src/**/*"
+  - "!tests/**/*"
+  - "!docs/**/*"
+
+extraResources:
+  - from: dist
+    to: dist
+  - from: dist-server
+    to: dist-server
+  - from: bridge/casparcg.config.sample.xml
+    to: casparcg-configs/casparcg.config.sample.xml
+  - from: bridge/casparcg.multi-ndi.xml
+    to: casparcg-configs/casparcg.multi-ndi.xml
+  - from: docs/WINDOWS_EXE_GITHUB_GUIDE.md
+    to: README-WINDOWS-CASPARCG-NDI.md
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${target}-${arch}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Spliter Broadcast Studio
+
+portable:
+  artifactName: "Spliter-Portable-${version}-x64.exe"
