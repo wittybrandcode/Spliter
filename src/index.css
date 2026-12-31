@@ -459,3 +459,148 @@ input[type="range"].console-slider::-moz-range-thumb {
   color: #f1f5f9;
 }
 
+/* ================================================================
+ * MAHARIF-inspired Welcome Screen & Liquid Glass Surfaces
+ * Uses box-shadow hairlines so global zero-border console buttons stay clean.
+ * ================================================================ */
+.welcome-boot-grid {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.045) 1px, transparent 1px);
+  background-size: 64px 64px;
+  -webkit-mask-image: radial-gradient(circle at 50% 45%, #000 0%, rgba(0, 0, 0, 0.45) 55%, transparent 90%);
+  mask-image: radial-gradient(circle at 50% 45%, #000 0%, rgba(0, 0, 0, 0.45) 55%, transparent 90%);
+}
+
+.welcome-hairline {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.welcome-error-frame {
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.35);
+}
+
+.welcome-liquid-glass {
+  position: relative;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.065) 0%,
+    rgba(19, 24, 33, 0.62) 38%,
+    rgba(11, 14, 20, 0.78) 100%
+  );
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 20px 44px rgba(0, 0, 0, 0.38);
+}
+
+.welcome-liquid-glass-brand {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(
+    145deg,
+    rgba(59, 130, 246, 0.10) 0%,
+    rgba(15, 21, 31, 0.72) 45%,
+    rgba(9, 12, 18, 0.86) 100%
+  );
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  box-shadow:
+    inset 0 0 0 1px rgba(147, 197, 253, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 24px 52px rgba(0, 0, 0, 0.44);
+}
+
+.welcome-liquid-glass-interactive {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.045) 0%,
+    rgba(16, 20, 28, 0.62) 100%
+  );
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.09),
+    0 10px 24px rgba(0, 0, 0, 0.26);
+  transition: background 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.welcome-liquid-glass-interactive:hover:not(:disabled) {
+  background: linear-gradient(
+    145deg,
+    rgba(37, 99, 235, 0.14) 0%,
+    rgba(20, 26, 38, 0.78) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px rgba(96, 165, 250, 0.36),
+    0 14px 30px rgba(0, 0, 0, 0.36);
+}
+
+.welcome-liquid-glass-footer {
+  background: linear-gradient(180deg, rgba(16, 20, 28, 0.66) 0%, rgba(10, 12, 17, 0.88) 100%);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.welcome-liquid-glass-modal {
+  position: relative;
+  background:
+    radial-gradient(ellipse 68% 45% at 15% 0%, rgba(37, 99, 235, 0.16) 0%, rgba(37, 99, 235, 0) 70%),
+    linear-gradient(155deg, rgba(255, 255, 255, 0.075) 0%, rgba(15, 20, 28, 0.84) 38%, rgba(9, 12, 17, 0.94) 100%);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.15),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 28px 70px rgba(0, 0, 0, 0.62);
+}
+
+@keyframes welcome-boot-cue-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translate3d(0, -5px, 0);
+    opacity: 1;
+  }
+}
+
+@keyframes welcome-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.welcome-boot-cue-float {
+  animation: welcome-boot-cue-float 2.2s ease-in-out infinite;
+}
+
+.welcome-card-enter {
+  animation: welcome-card-enter 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.welcome-stagger-1 {
+  animation-delay: 80ms;
+}
+
+.welcome-stagger-2 {
+  animation-delay: 160ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-boot-cue-float,
+  .welcome-card-enter {
+    animation: none !important;
+  }
+}
+
+

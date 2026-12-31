@@ -1,0 +1,135 @@
+name: Release Windows Desktop (.exe)
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag (e.g. v1.0.1). Leave empty to use package.json version.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  check-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      should_release: ${{ steps.resolve.outputs.should_release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve target release tag
+        id: resolve
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            PKG_VER="$(node -p "require('./package.json').version")"
+            TAG="v${PKG_VER}"
+          fi
+          if [[ "$TAG" != v* ]]; then
+            TAG="v${TAG}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+            if git ls-remote --tags origin "refs/tags/${TAG}" | grep -q "refs/tags/${TAG}"; then
+              echo "Tag ${TAG} already exists on origin — skipping release build."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "New version ${TAG} detected — triggering Windows release build."
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  quality-gate:
+    needs: check-release
+    if: needs.check-release.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run unified quality gate
+        run: npm run ci:check
+
+  build-windows:
+    needs: [check-release, quality-gate]
+    if: needs.check-release.outputs.should_release == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Sync version across package.json, tauri.conf.json, and Cargo.toml
+        run: node scripts/sync-version.mjs "${{ needs.check-release.outputs.tag }}"
+
+      - name: Build bundled CasparCG/NDI bridge server
+        run: npm run build:desktop-server
+
+      - name: Run Rust updater & security unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Windows NSIS installer and publish GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ needs.check-release.outputs.tag }}
+          releaseName: 'SPLITER ${{ needs.check-release.outputs.tag }}'
+          releaseBody: |
+            ### What's New
+            - Animated welcome experience with session summary and direct studio launchers
+            - Verified in-app self-update via GitHub Releases with SHA-256 and PE integrity checks
+            - Full CasparCG and multi-port NDI bridge parity including audio-only source layers
+            - Voice statement presets and per-slot on-air auto-out timers
+
+            ### ما الجديد
+            - واجهة ترحيبية متحركة مع ملخص الجلسة والانتقال المباشر لأدوات الاستوديو
+            - نظام تحديثات ذاتية آمن من GitHub Releases مع التحقق من SHA-256 وتوقيع الملف
+            - توافق كامل مع CasparCG ومخارج NDI المتعددة مع تخطيط الطبقات والصوت المستقل
+            - قوالب التصريح الصوتي السريعة ومؤقت الإخفاء التلقائي لكل مصدر على الهواء
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: false
+          args: --bundles nsis

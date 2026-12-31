@@ -23,6 +23,7 @@ import { getSafeAreaRect, getStageDimensions } from '../utils/layoutEngine';
 import { OfflineBehavior, SafeZoneProfile, TransitionStyle } from '../types';
 import { SmartNumberInput } from '../components/SmartNumberInput';
 import { useUiStore } from '../store/useUiStore';
+import { APP_RELEASE_INFO } from '../domain/appVersion';
 
 const STAGE_PRESETS = [
   { label: '1080p', w: 1920, h: 1080 },
@@ -57,7 +58,12 @@ const OFFLINE_OPTIONS: { id: OfflineBehavior; label: string; Icon: typeof PauseC
  * Centralizes parameters configured once before broadcast (Protected Ticker Zone, Safe Area margins,
  * Presenters quota, switching defaults, signal-loss policy, and CasparCG format specs).
  */
-export function SettingsPanel() {
+interface SettingsPanelProps {
+  onOpenUpdates?: () => void;
+  onOpenWelcome?: () => void;
+}
+
+export function SettingsPanel({ onOpenUpdates, onOpenWelcome }: SettingsPanelProps = {}) {
   const {
     preview,
     output,
@@ -634,6 +640,39 @@ export function SettingsPanel() {
           >
             {showOptionalExtras ? 'مفعّل' : 'مخفي'}
           </button>
+        </div>
+      </section>
+
+      <section dir="rtl" className="pt-3 border-t border-[#1c212c] space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-[12px] font-bold text-[#e2e8f0]">
+              {APP_RELEASE_INFO.brandAr} · الإصدار والتحديثات
+            </h3>
+            <p className="text-[11px] font-mono text-[#7c8799] tabular-nums" dir="ltr">
+              {APP_RELEASE_INFO.brandEn} {APP_RELEASE_INFO.releaseTag}
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {onOpenUpdates && (
+            <button
+              type="button"
+              onClick={onOpenUpdates}
+              className="h-9 tc-key-blue text-[11px] font-bold cursor-pointer"
+            >
+              فحص التحديثات
+            </button>
+          )}
+          {onOpenWelcome && (
+            <button
+              type="button"
+              onClick={onOpenWelcome}
+              className="h-9 tc-key-off text-[11px] font-bold cursor-pointer"
+            >
+              الواجهة الترحيبية
+            </button>
+          )}
         </div>
       </section>
     </div>

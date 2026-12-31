@@ -1,48 +1,42 @@
-# دليل إنتاج نسخة Windows EXE النهائية وتشغيل CasparCG + Multi-NDI عبر GitHub
+# دليل إصدار وتحديث نسخة ويندوز (`.exe`) عبر GitHub + Tauri v2
 
-يحتوي هذا المستودع على منظومة بناء كاملة لإنتاج تطبيق سطح مكتب **Windows (`.exe`)** يعمل مباشرةً مع **CasparCG Server 2.4+** ومنافذ **NDI المتعددة** بدون الحاجة لتشغيل أوامر `npm` عند المستخدم النهائي.
+يعتمد **SPLITER (سبليتر)** نفس منهجية الإصدار والتحديثات الذاتية الموجودة في **MAHARIF**:
 
-## 1. ما الذي تتضمنه النسخة النهائية؟
-عند تشغيل ملف `.exe` (المثبّت أو النسخة المحمولة):
-- يفتح التطبيق واجهة **Spliter Broadcast Studio** كاملة على سطح المكتب مع دعم شاشات متعددة لنوافذ `PGM` و`PVW` وطبقة `Overlay` الشفافة.
-- يشغّل داخلياً تلقائياً:
-  - **خادم المزامنة المحلي** (`/sync`) لربط النوافذ المستقلة.
-  - **جسر CasparCG AMCP المحلي** على المنفذ `8080` للتحكم بمنافذ NDI المتعددة والصوت والألوان والقص والانعكاس وبطاقات الأسماء.
-- إذا وضعت مجلد `casparcg/` وبداخله `casparcg.exe` و`casparcg.config` بجانب التطبيق (أو ضبطت متغير البيئة `CASPAR_EXE_PATH`)، فسيتم تشغيل CasparCG تلقائياً عند فتح البرنامج وإغلاقه تلقائياً عند الخروج.
+## 1. مصدر إصدار واحد (Single Source of Truth)
+لتحديث رقم الإصدار في كامل المشروع دفعة واحدة (`package.json` + `src-tauri/tauri.conf.json` + `src-tauri/Cargo.toml`):
 
-## 2. إنتاج ملف `.exe` تلقائياً من GitHub
-1. اربط المشروع بمستودعك على GitHub باستخدام زر **GitHub** في الشات.
-2. ادخل إلى المستودع على GitHub → تبويب **Actions**.
-3. اختر سير العمل **`Build Windows EXE (CasparCG + Multi-NDI)`** (يعمل تلقائياً عند الدفع إلى `main` أو عند إنشاء Tag مثل `v1.0.0`، أو يدوياً بزر **`Run workflow`**).
-4. بعد اكتمال البناء، ستجد داخل **Artifacts** الملف `Spliter-Windows-EXE` ويحتوي على:
-   - `Spliter Broadcast Studio-1.0.0-nsis-x64.exe` (مثبّت Windows الرسمي)
-   - `Spliter-Portable-1.0.0-x64.exe` (نسخة محمولة تعمل فوراً بدون تثبيت)
-   - `casparcg.multi-ndi.xml` (إعدادات CasparCG لمخارج NDI متعددة: `SPLITER-PGM` و`SPLITER-OVERLAY` و`SPLITER-PVW`)
-   - `casparcg.config.sample.xml` (إعدادات مخرج NDI واحد)
+```bash
+npm run version:sync -- 1.1.0
+npm run ci:check
+```
 
-> ملاحظة: عند إنشاء Tag يبدأ بـ `v` (مثل `v1.0.0`) يتم إنشاء صفحة **GitHub Release** تلقائياً وتحميل ملفات `.exe` فيها.
+يتحقق الاختبار الآلي `src/domain/appVersion.test.ts` من تطابق الأرقام في كل الملفات ويُفشل البناء فوراً عند أي اختلاف.
 
-## 3. متطلبات التشغيل على جهاز البث (Windows)
-- **Windows 10 / 11 (64-bit)**
-- **NDI 5 أو NDI 6 Runtime** (من موقع ndi.video)
-- **CasparCG Server 2.4+** (نسخة Windows 64-bit الرسمية الداعمة لـ NDI Producer/Consumer)
-- شبكة LAN سريعة:
-  - `1GbE` مناسبة لمنافذ `NDI|HX`
-  - `2.5GbE` أو `10GbE` موصى بها عند تشغيل `6–10` منافذ `Full NDI 1080p50/60`
+## 2. خطوات نشر إصدار جديد
+1. أضف ملاحظات الإصدار الجديدة داخل `APP_RELEASE_NOTES` في `src/services/desktopUpdateNotes.ts` (وبإيجاز داخل `releaseBody` في `.github/workflows/release-windows.yml`).
+2. نفّذ:
+   ```bash
+   npm run version:sync -- 1.1.0
+   npm run ci:check
+   ```
+3. ارفع التغييرات إلى فرع `main` على GitHub.
+   - يتحقق الـ Workflow (`check-release`) مما إذا كان الوسم `v1.1.0` موجوداً مسبقاً.
+   - إن كان جديداً، يشغّل `quality-gate` ثم `build-windows` على خادم `windows-latest`.
+   - يبني جسر **CasparCG / Multi-Port NDI** (`dist-server/bridge.cjs` + `bridge/casparcg.multi-ndi.xml`).
+   - يشغّل اختبارات Rust الأمنية (`cargo test --manifest-path src-tauri/Cargo.toml`).
+   - يُنتج ملف التثبيت `SPLITER_1.1.0_x64-setup.exe` بوضع **`currentUser` (بدون صلاحيات مسؤول / UAC)** وينشره تلقائياً في **GitHub Releases**.
 
-## 4. تشغيل CasparCG مع منافذ NDI متعددة
-1. انسخ ملف `casparcg.multi-ndi.xml` إلى مجلد `CasparCG Server` وأعد تسميته إلى `casparcg.config`.
-2. تأكد من معدل الإطارات (`1080p5000` أو `1080p6000`).
-3. شغّل `casparcg.exe` — سيفتح المنافذ التالية:
-   - **AMCP:** `127.0.0.1:5250`
-   - **مخرج البرنامج الرئيسي:** `SPLITER-PGM` (صوت وصورة `48kHz Stereo`)
-   - **مخرج الأسماء والشارات الشفافة:** `SPLITER-OVERLAY` (قناة `Straight Alpha`)
-   - **مخرج المعاينة المعزول:** `SPLITER-PVW`
-4. افتح تطبيق **Spliter `.exe`** ثم من تبويب **مخرج NDI والجسر** اضغط **Connect** وفعّل **AUTO ON** و**PLAY ON**، ثم اضغط **Scan** لاكتشاف منافذ NDI.
+## 3. نظام التحديث الذاتي داخل التطبيق
+- عند تشغيل نسخة ويندوز المثبتة، يفحص التطبيق **GitHub Releases** بصمت بعد `3` ثوانٍ.
+- يعرض نافذة التحديث بنص نظيف خالٍ من تعليمات التثبيت التقنية، مع شريط تقدّم حي بالميجابايت والنسبة المئوية وزر إلغاء التحميل أو تخطي الإصدار.
+- يتحقق محرك Rust قبل التثبيت من:
+  - نطاق HTTPS موثوق فقط + سياسة إعادة توجيه مقيدة.
+  - حجم الملف + مطابقة `Content-Length`.
+  - صحة ترويسة ملف ويندوز (`MZ` + `PE\0\0`).
+  - بصمة `SHA-256` عند توفرها.
+- يحفظ حالة الجلسة الحالية، ينفّذ الترقية الصامتة `/S`، ويعيد تشغيل الاستوديو تلقائياً.
 
-## 5. نقاط التكامل الجاهزة للجسر المحلي
-- `POST /api/v1/take` — تنفيذ انتقال `PVW → PGM`
-- `POST /api/v1/audio-source-levels` — إرسال مستويات الصوت لمصادر التصريح الصوتي فقط (`{ "levels": { "PHONE-IN-01": 78 } }`)
-- `POST /api/v1/caspar/overlay/load` — تحميل طبقة HTML5 الشفافة مباشرةً على قناة وطبقة CasparCG
-- `POST /api/v1/auto-hero/levels` — إرسال مستويات صوت الكاميرات لـ `Auto-Hero`
-- `GET /api/v1/tally` و`POST /api/v1/tally/signal/:slotId` — مزامنة Tally وسقوط الإشارة
+## 4. ملاحظة حول رابط المستودع
+القيمة الافتراضية الحالية للمستودع هي `wittybrandcode/SPLITER`. إذا كان اسم مستودعك مختلفاً على GitHub، عدّل القيمة في موضعين فقط:
+- `src/domain/appVersion.ts` (`APP_GITHUB_OWNER` / `APP_GITHUB_REPO`)
+- `src-tauri/src/lib.rs` (`GITHUB_OWNER` / `GITHUB_REPO`)

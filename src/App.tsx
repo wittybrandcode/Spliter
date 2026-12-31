@@ -37,6 +37,16 @@ import {
 import { createOutputTransport } from './sync/transport';
 import { useOutputFollowerStore } from './sync/followerStore';
 import { MonitorPopoutBar } from './components/MonitorPopoutBar';
+import { WelcomeScreen } from './components/WelcomeScreen';
+import { DesktopUpdateModal } from './components/DesktopUpdateModal';
+import { useDesktopUpdater } from './hooks/useDesktopUpdater';
+import { useSafeDesktopClose } from './hooks/useSafeDesktopClose';
+import {
+  readPreferredLocale,
+  readShowWelcomeOnStartup,
+  shouldAutoBypassWelcome,
+} from './domain/welcomeScreenModel';
+import { getStageDimensions } from './utils/layoutEngine';
 import { NameplateDisplayMode, NavTab } from './types';
 
 const SIDE_TABS: { id: NavTab; title: string; Icon: typeof SlidersHorizontal }[] = [
@@ -487,6 +497,13 @@ export default function App() {
 function StudioWorkspace() {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [ltStudioOpen, setLtStudioOpen] = useState(false);
+  const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    if (shouldAutoBypassWelcome(window.location.search)) return false;
+    return readShowWelcomeOnStartup();
+  });
+  const [welcomeSkipBoot, setWelcomeSkipBoot] = useState(false);
+  const updater = useDesktopUpdater({ enableStartupCheck: true });
 
   const {
     program,
@@ -511,9 +528,67 @@ function StudioWorkspace() {
     setCleanOutputModal,
     autoHero,
     toggleAutoHeroLock,
+    rundown,
+    output,
   } = useStudioStore();
   const [modalOverlayOnly, setModalOverlayOnly] = useState(false);
   const [panelLayout, setPanelLayout] = useState<PanelLayoutState>(loadPanelLayout);
+  const safeCloseConfig = useMemo(
+    () => ({
+      hasPendingSaves: () => false,
+      flushPendingSaves: async () => {
+        try {
+          localStorage.setItem(PANEL_WIDTHS_KEY, JSON.stringify(panelLayout));
+        } catch {
+          // Ignore storage error during close
+        }
+      },
+    }),
+    [panelLayout],
+  );
+  useSafeDesktopClose(safeCloseConfig);
+
+  const stageDims = getStageDimensions(preview.geometry);
+  const welcomeSession = useMemo(
+    () => ({
+      layoutName:
+        preview.layout === 'custom' && preview.activeCustomLayout
+          ? preview.activeCustomLayout.name
+          : preview.layout.toUpperCase(),
+      activeSources: preview.slots.filter((s) => s.enabled).length,
+      totalSources: preview.slots.length,
+      rundownCues: rundown.length,
+      outputResolution: `${stageDims.width}×${stageDims.height}`,
+      fps: output.fps,
+      casparChannel: output.casparChannel,
+      ndiBridgeConfigured: Boolean(output.bridgeUrl),
+    }),
+    [output.bridgeUrl, output.casparChannel, output.fps, preview.activeCustomLayout, preview.layout, preview.slots, rundown.length, stageDims.height, stageDims.width],
+  );
+
+  const handleOpenUpdates = () => {
+    void updater.checkForUpdates({ silent: false, openModalIfFound: true });
+  };
+
+  const handleOpenWelcome = () => {
+    setWelcomeSkipBoot(true);
+    setWelcomeOpen(true);
+  };
+
+  const handleInstallUpdate = () => {
+    void updater.installAvailableUpdate({
+      beforeInstall: async () => {
+        // Persist active studio layout & panel widths before silent upgrade restart
+        try {
+          localStorage.setItem(PANEL_WIDTHS_KEY, JSON.stringify(panelLayout));
+        } catch (err) {
+          throw new Error(
+            `snapshot backup failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      },
+    });
+  };
 
   useEffect(() => {
     try {
@@ -840,7 +915,12 @@ function StudioWorkspace() {
             {activeTab === 'layouts' && <LayoutsPanel />}
             {activeTab === 'names' && <NamesPanel />}
             {activeTab === 'output' && <OutputPanel />}
-            {activeTab === 'settings' && <SettingsPanel />}
+            {activeTab === 'settings' && (
+              <SettingsPanel
+                onOpenUpdates={handleOpenUpdates}
+                onOpenWelcome={handleOpenWelcome}
+              />
+            )}
           </div>
         </aside>
       </div>
@@ -854,6 +934,31 @@ function StudioWorkspace() {
       <LowerThirdStudioModal
         open={ltStudioOpen}
         onClose={() => setLtStudioOpen(false)}
+      />
+
+      {welcomeOpen && (
+        <WelcomeScreen
+          session={welcomeSession}
+          skipBoot={welcomeSkipBoot}
+          updateAvailableVersion={updater.availableUpdate?.version ?? null}
+          onEnterStudio={(tab) => {
+            if (tab) setActiveTab(tab);
+            setWelcomeOpen(false);
+          }}
+          onOpenUpdates={handleOpenUpdates}
+        />
+      )}
+
+      <DesktopUpdateModal
+        snapshot={updater}
+        locale={readPreferredLocale()}
+        onClose={() => updater.setModalOpen(false)}
+        onCheckNow={handleOpenUpdates}
+        onInstall={handleInstallUpdate}
+        onCancelDownload={() => void updater.cancelDownload()}
+        onSkipVersion={updater.skipAvailableVersion}
+        onToggleAutoCheck={updater.setAutoCheckEnabled}
+        onRelaunch={() => void updater.relaunchNow()}
       />
 
       {/* In-app Frameless Clean Output Preview Overlay (no window.open) */}
