@@ -15,7 +15,7 @@
     "ci:check": "npm run lint && npm run test:unit && npm run build",
     "version:sync": "node scripts/sync-version.mjs",
     "bridge": "tsx bridge/server.ts",
-    "build:desktop-server": "esbuild server.ts --bundle --platform=node --format=cjs --external:vite --define:import.meta.url=importMetaUrl \"--banner:js=const importMetaUrl=require('node:url').pathToFileURL(__filename).href;\" --outfile=dist-server/server.cjs && esbuild bridge/server.ts --bundle --platform=node --format=cjs --outfile=dist-server/bridge.cjs",
+    "build:desktop-server": "node scripts/build-desktop-server.mjs",
     "dist:exe": "npm run build && npm run build:desktop-server && electron-builder --win nsis portable --x64"
   },
   "dependencies": {
@@ -29,7 +29,6 @@
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "react": "^19.0.1",
-    "react-beautiful-dnd": "^13.1.1",
     "react-dom": "^19.0.1",
     "vite": "^6.2.3",
     "ws": "^8.23.4",

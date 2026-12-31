@@ -18,7 +18,7 @@ export const APP_VERSION = normalizeVersion(packageJson.version);
 export const APP_VERSION_TAG = formatVersionTag(APP_VERSION);
 
 export const APP_GITHUB_OWNER = 'wittybrandcode';
-export const APP_GITHUB_REPO = 'SPLITER';
+export const APP_GITHUB_REPO = 'Spliter';
 export const APP_GITHUB_URL = `https://github.com/${APP_GITHUB_OWNER}/${APP_GITHUB_REPO}`;
 export const APP_RELEASES_URL = `${APP_GITHUB_URL}/releases`;
 

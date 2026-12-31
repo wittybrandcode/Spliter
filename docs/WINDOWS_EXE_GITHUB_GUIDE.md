@@ -37,6 +37,6 @@ npm run ci:check
 - يحفظ حالة الجلسة الحالية، ينفّذ الترقية الصامتة `/S`، ويعيد تشغيل الاستوديو تلقائياً.
 
 ## 4. ملاحظة حول رابط المستودع
-القيمة الافتراضية الحالية للمستودع هي `wittybrandcode/SPLITER`. إذا كان اسم مستودعك مختلفاً على GitHub، عدّل القيمة في موضعين فقط:
+القيمة المضبوطة حالياً للمستودع هي `wittybrandcode/Spliter`. إذا كان اسم مستودعك مختلفاً على GitHub، عدّل القيمة في موضعين فقط:
 - `src/domain/appVersion.ts` (`APP_GITHUB_OWNER` / `APP_GITHUB_REPO`)
 - `src-tauri/src/lib.rs` (`GITHUB_OWNER` / `GITHUB_REPO`)

@@ -10,7 +10,7 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 const GITHUB_OWNER: &str = "wittybrandcode";
-const GITHUB_REPO: &str = "SPLITER";
+const GITHUB_REPO: &str = "Spliter";
 const APP_NAME: &str = "SPLITER";
 const EXE_BINARY_NAME: &str = "spliter-studio";
 const UPDATE_PROGRESS_EVENT: &str = "spliter://update-progress";
@@ -742,7 +742,7 @@ mod tests {
 
     #[test]
     fn update_url_allowlist_blocks_insecure_and_foreign_hosts() {
-        assert!(is_allowed_update_url("https://api.github.com/repos/wittybrandcode/SPLITER/releases/latest"));
+        assert!(is_allowed_update_url("https://api.github.com/repos/wittybrandcode/Spliter/releases/latest"));
         assert!(is_allowed_update_url("https://objects.githubusercontent.com/some/asset.exe"));
         assert!(is_allowed_update_url("https://release-assets.githubusercontent.com/asset.exe"));
         assert!(!is_allowed_update_url("http://github.com/asset.exe"));
