@@ -30,6 +30,8 @@ export interface BridgeSlotInput {
   cropNorm?: { left: number; top: number; right: number; bottom: number };
   color?: { brightness?: number; contrast?: number; saturation?: number; warmth?: number };
   audioMode: 'afv' | 'on' | 'mute';
+  audioRouting?: 'stereo' | 'mono-left' | 'mono-right';
+  audioSafetyCeiling?: number;
   volume: number;
   displayMode?: 'both' | 'badge-only' | 'identity-only' | 'voice-statement';
   showLowerThird: boolean;
@@ -55,6 +57,9 @@ export interface BridgeSceneTakeInput {
     ndiOutput: string;
     ndiAlphaMode?: 'off' | 'straight' | 'fill-key';
     embedAudio?: boolean;
+    voiceDuckEnabled?: boolean;
+    voiceDuckLevel?: number;
+    autoOutSeconds?: number;
   };
   layout: string;
   offlineBehavior?: string;
@@ -153,6 +158,19 @@ export function planSceneTakeAmcp(
   const commands: PlannedAmcpCommand[] = [];
   const slots = Array.isArray(payload.slots) ? payload.slots.slice(0, 32) : [];
 
+  const duckEnabled = Boolean(payload.output?.voiceDuckEnabled);
+  const duckFactor = clampNum(payload.output?.voiceDuckLevel, 0.1, 0.95, 0.35);
+  const hasActiveVoiceStatement =
+    duckEnabled &&
+    slots.some(
+      (s) =>
+        s.enabled &&
+        s.visible &&
+        s.state === 'live' &&
+        s.displayMode === 'voice-statement' &&
+        Boolean(sanitizeAmcpArg(s.audioOnlySource ?? '', 128)),
+    );
+
   // Optional opaque stage background on baseLayer - 1 (skipped on straight/fill-key alpha outputs)
   const bgLayer = Math.max(1, baseLayer - 1);
   if (alphaMode !== 'fill-key' && alphaMode !== 'straight' && bgLayer < baseLayer) {
@@ -171,7 +189,16 @@ export function planSceneTakeAmcp(
     const layer = Math.round(clampNum(slot.layer, 1, 999, baseLayer + idx));
     const layerKey = `${ch}-${layer}`;
     const safeSource = sanitizeAmcpArg(slot.ndiSource, 128);
-    const vol = embedAudio ? clampNum(slot.volume, 0, 1.5, 0) : 0;
+    const maxVol =
+      typeof slot.audioSafetyCeiling === 'number'
+        ? clampNum(slot.audioSafetyCeiling, 0.3, 1.5, 1.0)
+        : 1.5;
+    const isVoiceStatementSlot =
+      slot.displayMode === 'voice-statement' &&
+      Boolean(sanitizeAmcpArg(slot.audioOnlySource ?? '', 128));
+    const baseVol = embedAudio ? clampNum(slot.volume, 0, maxVol, 0) : 0;
+    const vol =
+      hasActiveVoiceStatement && !isVoiceStatementSlot ? baseVol * duckFactor : baseVol;
 
     if (playNew && slot.enabled && safeSource) {
       if (activeLayerSources.get(layerKey) !== safeSource) {
@@ -262,6 +289,12 @@ export function planSceneTakeAmcp(
       commands.push({ cmd: `MIXER ${ch}-${layer} SATURATION ${fmt(saturation)}` });
       commands.push({ cmd: `MIXER ${ch}-${layer} OPACITY 1.0000 ${frames} ${easing}` });
       commands.push({ cmd: `MIXER ${ch}-${layer} VOLUME ${fmt(vol)} ${audioFrames} LINEAR` });
+    }
+
+    if (slot.audioRouting === 'mono-left') {
+      commands.push({ cmd: `MIXER ${ch}-${layer} PAN -1.0000` });
+    } else if (slot.audioRouting === 'mono-right') {
+      commands.push({ cmd: `MIXER ${ch}-${layer} PAN 1.0000` });
     }
   });
 

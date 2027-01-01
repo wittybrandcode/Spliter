@@ -1,5 +1,6 @@
 import net from 'node:net';
 import http from 'node:http';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
@@ -7,9 +8,20 @@ import {
   clampNum,
   planSceneTakeAmcp,
 } from '../src/utils/casparAmcpPlanner';
+import { AirLogger } from './airLog';
+import {
+  isRawAmcpAllowed,
+  resolveEffectiveBridgeToken,
+  timingSafeTokenEqual,
+} from './securityPolicy';
+import { CasparOscListener, type CasparAudioReading } from './oscListener';
+import { parseCasparInfoLayers, planReconciliationAmcp } from './stateReconciler';
+import { FailoverController, type CasparNodeId } from './failoverController';
+import { DEFAULT_MAX_PROXY_BYTES, ProxyVideoHub } from './proxyServer';
+import { MosTcpAdapter } from './mosAdapter';
 
 /**
- * ScenaFlow Local Bridge: WebSocket <-> CasparCG AMCP (TCP)
+ * SPLITER Local Bridge: WebSocket <-> CasparCG AMCP (TCP)
  *
  * Run locally alongside CasparCG Server 2.4+:
  *   npm run bridge
@@ -17,7 +29,10 @@ import {
  * Environment variables (all optional):
  *   BRIDGE_HOST=127.0.0.1
  *   BRIDGE_PORT=8080
- *   BRIDGE_API_TOKEN=          # Optional Bearer/X-Bridge-Token for /api/v1/* routes
+ *   BRIDGE_API_TOKEN=          # Auto-generated CSPRNG token if bound to LAN or BRIDGE_REQUIRE_TOKEN=1
+ *   BRIDGE_REQUIRE_TOKEN=0     # Set to 1 by Tauri desktop shell
+ *   BRIDGE_MAINTENANCE_MODE=0  # Set to 1 to allow RAW_AMCP commands
+ *   AIRLOG_DIR=./logs          # Directory for daily JSONL Air-Log rotation
  *   CASPAR_HOST=127.0.0.1
  *   CASPAR_PORT=5250
  *   CASPAR_CHANNEL=1
@@ -26,7 +41,16 @@ import {
 
 const BRIDGE_HOST = process.env.BRIDGE_HOST || '127.0.0.1';
 const BRIDGE_PORT = Number(process.env.BRIDGE_PORT || 8080);
-const BRIDGE_API_TOKEN = (process.env.BRIDGE_API_TOKEN || '').trim();
+const TOKEN_RESOLUTION = resolveEffectiveBridgeToken({
+  configuredToken: process.env.BRIDGE_API_TOKEN,
+  host: BRIDGE_HOST,
+  requireToken: process.env.BRIDGE_REQUIRE_TOKEN === '1',
+});
+const BRIDGE_API_TOKEN = TOKEN_RESOLUTION.token;
+const RAW_AMCP_ALLOWED = isRawAmcpAllowed(process.env);
+const BRIDGE_STARTED_AT = new Date().toISOString();
+const AIRLOG_DIR = (process.env.AIRLOG_DIR || path.join(process.cwd(), 'logs')).trim();
+const airLog = new AirLogger({ dir: AIRLOG_DIR });
 const BRIDGE_ALLOWED_ORIGINS = new Set(
   (process.env.BRIDGE_ALLOWED_ORIGINS || '')
     .split(',')
@@ -35,10 +59,20 @@ const BRIDGE_ALLOWED_ORIGINS = new Set(
 );
 const CASPAR_HOST = process.env.CASPAR_HOST || '127.0.0.1';
 const CASPAR_PORT = Number(process.env.CASPAR_PORT || 5250);
+const CASPAR_BACKUP_HOST = (process.env.CASPAR_BACKUP_HOST || '').trim();
+const CASPAR_BACKUP_PORT = Number(process.env.CASPAR_BACKUP_PORT || CASPAR_PORT);
+const CASPAR_AUTO_FAILOVER = process.env.CASPAR_AUTO_FAILOVER === '1';
+const OSC_ENABLED = process.env.OSC_ENABLED !== '0';
+const OSC_HOST = process.env.OSC_HOST || '127.0.0.1';
+const OSC_PORT = Number(process.env.OSC_PORT || 6250);
+const MOS_ENABLED = process.env.MOS_ENABLED === '1';
+const MOS_HOST = process.env.MOS_HOST || '127.0.0.1';
+const MOS_PORT = Number(process.env.MOS_PORT || 10540);
 const DEFAULT_CHANNEL = Number(process.env.CASPAR_CHANNEL || 1);
 const MAX_HTTP_BODY_BYTES = 4096;
 const MAX_SYNC_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const MAX_CACHED_PROXY_FRAMES = 32;
+const MAX_AMCP_QUEUE_DEPTH = Number(process.env.MAX_AMCP_QUEUE_DEPTH || 256);
 
 const SYNC_PROTOCOL_VERSION = 1;
 const VALID_SYNC_CHANNELS = new Set(['pgm', 'pvw', 'runtime', 'proxy', 'control']);
@@ -93,10 +127,7 @@ function isValidSyncEnvelope(raw: unknown): raw is ValidSyncEnvelope {
 }
 
 function timingSafeTokenMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  return timingSafeTokenEqual(provided, expected);
 }
 
 function isSyncOriginAllowed(req: http.IncomingMessage): boolean {
@@ -161,7 +192,9 @@ class AmcpClient {
     expectedMultiLine: boolean;
   } | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectAttempts = 0;
   private stopped = false;
+  private hasConnectedOnce = false;
 
   public connected = false;
   public lastError: string | null = null;
@@ -171,6 +204,8 @@ class AmcpClient {
     private port: number,
     private onStatus: () => void,
     private onLog: (dir: 'in' | 'out' | 'sys', message: string) => void,
+    private onConnectChange?: (connected: boolean, isReconnect: boolean, error?: string | null) => void,
+    private label = 'MAIN',
   ) {}
 
   public start() {
@@ -194,10 +229,12 @@ class AmcpClient {
 
   private scheduleReconnect() {
     if (this.stopped || this.reconnectTimer) return;
+    const delayMs = this.reconnectAttempts === 0 ? 1000 : 3000;
+    this.reconnectAttempts += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, 3000);
+    }, delayMs);
   }
 
   private connect() {
@@ -212,9 +249,13 @@ class AmcpClient {
     this.buffer = '';
 
     sock.connect(this.port, this.host, () => {
+      const isReconnect = this.hasConnectedOnce;
+      this.hasConnectedOnce = true;
+      this.reconnectAttempts = 0;
       this.connected = true;
       this.lastError = null;
-      this.onLog('sys', `Connected to CasparCG AMCP at ${this.host}:${this.port}`);
+      this.onLog('sys', `[${this.label}] Connected to CasparCG AMCP at ${this.host}:${this.port}`);
+      this.onConnectChange?.(true, isReconnect, null);
       this.onStatus();
       this.pump();
     });
@@ -227,9 +268,10 @@ class AmcpClient {
     sock.on('error', (err) => {
       this.lastError = err.message;
       if (this.connected) {
-        this.onLog('sys', `CasparCG error: ${err.message}`);
+        this.onLog('sys', `[${this.label}] CasparCG error: ${err.message}`);
       }
       this.connected = false;
+      this.onConnectChange?.(false, false, err.message);
       this.onStatus();
     });
 
@@ -238,9 +280,10 @@ class AmcpClient {
       this.connected = false;
       this.socket = null;
       if (wasConnected) {
-        this.onLog('sys', 'CasparCG connection closed. Retrying in 3s...');
+        this.onLog('sys', `[${this.label}] CasparCG connection closed. Retrying in 3s...`);
       }
       this.flushQueueWithError(new Error('CasparCG disconnected'));
+      this.onConnectChange?.(false, false);
       this.onStatus();
       this.scheduleReconnect();
     });
@@ -310,6 +353,9 @@ class AmcpClient {
     if (!this.connected || !this.socket) {
       return Promise.reject(new Error('CasparCG is not connected'));
     }
+    if (this.queue.length >= MAX_AMCP_QUEUE_DEPTH) {
+      return Promise.reject(new Error(`AMCP queue backpressure limit reached (${MAX_AMCP_QUEUE_DEPTH})`));
+    }
 
     return new Promise((resolve, reject) => {
       this.queue.push({ cmd: clean, resolve, reject });
@@ -341,45 +387,34 @@ const activeLayerSources = new Map<string, string>();
 let latestUiState: RemoteUiState | null = null;
 const programTally = new Map<number, { ndiSource: string; state: 'live' | 'hold' | 'hidden'; enabled: boolean }>();
 let lastProgramChannel = DEFAULT_CHANNEL;
+let lastProgramPayload: SceneTakePayload | null = null;
+let autoOutTimer: NodeJS.Timeout | null = null;
+let reconcilingMain = false;
 
-const MAX_PROXY_BYTES = 122_880; // 120KB per 320x180 thumbnail
-const MAX_PROXY_SLOTS = 32;
+function clearAutoOutTimer() {
+  if (autoOutTimer) {
+    clearTimeout(autoOutTimer);
+    autoOutTimer = null;
+  }
+}
+
 const ALLOWED_SIGNAL_STATUS = new Set(['online', 'reconnecting', 'offline']);
+const proxyHub = new ProxyVideoHub();
 
-interface ProxyFrameEntry {
-  mime: 'image/jpeg' | 'image/png' | 'image/webp';
-  bytes: Buffer;
-  dataUrl: string;
-  updatedAt: string;
-}
-const proxyFrames = new Map<number, ProxyFrameEntry>();
-
-function detectImageMime(buf: Buffer): ProxyFrameEntry['mime'] | null {
-  if (buf.length < 12) return null;
-  // JPEG: FF D8 FF
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  ) {
-    return 'image/png';
-  }
-  // WebP: RIFF....WEBP
-  if (
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return 'image/webp';
-  }
-  return null;
-}
+const mosAdapter = new MosTcpAdapter({
+  host: MOS_HOST,
+  port: MOS_PORT,
+  onRundown: (packet) => {
+    airLog.write('mos', 'info', `MOS ${packet.action} ${packet.roId}`, {
+      roSlug: packet.roSlug,
+      storyCount: packet.stories.length,
+    });
+    broadcast({ type: 'MOS_RUNDOWN_READY', packet });
+  },
+  onLog: (level, message) => {
+    airLog.write('mos', level, message);
+  },
+});
 
 function readRawBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -533,8 +568,48 @@ const server = http.createServer(async (req, res) => {
         casparConnected: amcp.connected,
         uiClients: wss.clients.size,
         queueDepth: amcp.queueDepth,
-        proxyCount: proxyFrames.size,
+        proxyCount: proxyHub.size,
+        mosPendingCount: mosAdapter.getStatus().pendingCount,
         state: latestUiState,
+      });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/v1/diagnostics') {
+      sendJson(res, 200, {
+        ok: true,
+        startedAt: BRIDGE_STARTED_AT,
+        uptimeSeconds: Math.floor(process.uptime()),
+        memoryRssBytes: process.memoryUsage().rss,
+        host: BRIDGE_HOST,
+        port: BRIDGE_PORT,
+        authRequired: Boolean(BRIDGE_API_TOKEN),
+        tokenAutoGenerated: TOKEN_RESOLUTION.autoGenerated,
+        maintenanceMode: RAW_AMCP_ALLOWED,
+        casparConnected: amcp.connected,
+        casparHost: CASPAR_HOST,
+        casparPort: CASPAR_PORT,
+        lastError: amcp.lastError,
+        queueDepth: amcp.queueDepth,
+        autoOutArmed: Boolean(autoOutTimer),
+        osc: oscListener.getStatus(),
+        failover: failover.getStatus(),
+        proxy: proxyHub.getStats(),
+        mos: mosAdapter.getStatus(),
+        uiClients: wss.clients.size,
+        syncClients: syncWss.clients.size,
+        proxyWsClients: proxyWss.clients.size,
+        airLog: airLog.getStats(),
+        recentEvents: airLog.getRecent(50),
+      });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/v1/mos/pending') {
+      sendJson(res, 200, {
+        ok: true,
+        status: mosAdapter.getStatus(),
+        pending: mosAdapter.getPending(),
       });
       return;
     }
@@ -547,6 +622,24 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const proxyStreamMatch = pathname.match(/^\/api\/v1\/proxy\/([^/]+)\/stream$/);
+    if (proxyStreamMatch) {
+      const slotId = parsePositiveInt(proxyStreamMatch[1]);
+      if (!slotId) {
+        sendJson(res, 400, { ok: false, error: 'Slot ID must be a positive integer' });
+        return;
+      }
+      if (method !== 'GET') {
+        sendJson(res, 405, { ok: false, error: 'Use GET for MJPEG proxy streams' });
+        return;
+      }
+      const attached = proxyHub.attachMjpegClient(slotId, res);
+      if (!attached) {
+        sendJson(res, 429, { ok: false, error: 'Max MJPEG stream subscribers reached for this slot' });
+      }
+      return;
+    }
+
     const proxyMatch = pathname.match(/^\/api\/v1\/proxy\/([^/]+)$/);
     if (proxyMatch) {
       const slotId = parsePositiveInt(proxyMatch[1]);
@@ -556,7 +649,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === 'GET') {
-        const entry = proxyFrames.get(slotId);
+        const entry = proxyHub.get(slotId);
         if (!entry) {
           sendJson(res, 404, { ok: false, error: 'No proxy frame available for slot' });
           return;
@@ -571,22 +664,18 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === 'DELETE') {
-        proxyFrames.delete(slotId);
+        proxyHub.clear(slotId);
         broadcast({ type: 'PROXY_CLEAR', slotId });
         sendJson(res, 200, { ok: true, slotId, cleared: true });
         return;
       }
 
       if (method === 'POST') {
-        if (!proxyFrames.has(slotId) && proxyFrames.size >= MAX_PROXY_SLOTS) {
-          sendJson(res, 429, { ok: false, error: 'Max proxy slot limit reached' });
-          return;
-        }
         try {
           const contentType = String(req.headers['content-type'] || '').toLowerCase();
           let imgBuf: Buffer;
           if (contentType.includes('application/json')) {
-            const rawJson = await readRawBody(req, Math.ceil(MAX_PROXY_BYTES * 1.4) + 1024);
+            const rawJson = await readRawBody(req, Math.ceil(DEFAULT_MAX_PROXY_BYTES * 1.4) + 1024);
             const parsed = JSON.parse(rawJson.toString('utf8')) as Record<string, unknown>;
             const dataUrl = typeof parsed.dataUrl === 'string' ? parsed.dataUrl : '';
             const b64Match = dataUrl.match(/^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
@@ -596,25 +685,25 @@ const server = http.createServer(async (req, res) => {
             }
             imgBuf = Buffer.from(b64Match[1], 'base64');
           } else {
-            imgBuf = await readRawBody(req, MAX_PROXY_BYTES);
+            imgBuf = await readRawBody(req, DEFAULT_MAX_PROXY_BYTES);
           }
 
-          if (imgBuf.length === 0 || imgBuf.length > MAX_PROXY_BYTES) {
-            sendJson(res, 413, { ok: false, error: `Proxy image must be 1..${MAX_PROXY_BYTES} bytes` });
+          const result = proxyHub.ingest(slotId, imgBuf);
+          if ('error' in result) {
+            sendJson(res, result.status, { ok: false, error: result.error });
             return;
           }
 
-          const mime = detectImageMime(imgBuf);
-          if (!mime) {
-            sendJson(res, 415, { ok: false, error: 'Only valid JPEG, PNG, or WebP images are allowed' });
-            return;
-          }
-
-          const dataUrl = `data:${mime};base64,${imgBuf.toString('base64')}`;
-          const updatedAt = new Date().toISOString();
-          proxyFrames.set(slotId, { mime, bytes: imgBuf, dataUrl, updatedAt });
-          broadcast({ type: 'PROXY_FRAME', slotId, dataUrl, updatedAt });
-          sendJson(res, 200, { ok: true, slotId, mime, bytes: imgBuf.length });
+          const { record } = result;
+          broadcast({ type: 'PROXY_FRAME', slotId, dataUrl: record.dataUrl, updatedAt: record.updatedAt });
+          sendJson(res, 200, {
+            ok: true,
+            slotId,
+            mime: record.mime,
+            bytes: record.bytes.length,
+            seq: record.seq,
+            fpsEstimate: record.fpsEstimate,
+          });
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Proxy upload failed';
           sendJson(res, 400, { ok: false, error: message });
@@ -651,14 +740,37 @@ const server = http.createServer(async (req, res) => {
         const ch = channelParam
           ? Math.round(clamp(Number(channelParam), 1, 16, DEFAULT_CHANNEL))
           : DEFAULT_CHANNEL;
+        clearAutoOutTimer();
+        lastProgramPayload = null;
         if (amcp.connected) {
           await amcp.send(`CLEAR ${ch}`);
           for (const key of Array.from(activeLayerSources.keys())) {
             if (key.startsWith(`${ch}-`)) activeLayerSources.delete(key);
           }
         }
+        if (backupAmcp?.connected) {
+          await backupAmcp.send(`CLEAR ${ch}`).catch(() => {});
+        }
         broadcastLog('sys', `Companion/HTTP -> CLEAR CH${ch}`);
         sendJson(res, 200, { ok: true, action: 'clear', channel: ch, casparSent: amcp.connected });
+        return;
+      }
+
+      if (pathname === '/api/v1/failover/target') {
+        const body = await readJsonBody(req);
+        const rawTarget = String(body.target ?? url.searchParams.get('target') ?? '').toLowerCase();
+        if (rawTarget !== 'main' && rawTarget !== 'backup') {
+          sendJson(res, 400, { ok: false, error: 'target must be main or backup' });
+          return;
+        }
+        const ok = failover.forceTarget(rawTarget as CasparNodeId);
+        if (!ok) {
+          sendJson(res, 400, { ok: false, error: 'Backup CasparCG host is not configured' });
+          return;
+        }
+        airLog.write('failover', 'warn', `Manual failover target switched to ${rawTarget}`);
+        broadcastStatus();
+        sendJson(res, 200, { ok: true, failover: failover.getStatus() });
         return;
       }
 
@@ -850,6 +962,18 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      const mosDismissMatch = pathname.match(/^\/api\/v1\/mos\/pending\/([^/]+)\/dismiss$/);
+      if (mosDismissMatch) {
+        const packetId = decodeURIComponent(mosDismissMatch[1]);
+        const dismissed = mosAdapter.dismiss(packetId);
+        sendJson(res, dismissed ? 200 : 404, {
+          ok: dismissed,
+          id: packetId,
+          ...(dismissed ? { dismissed: true } : { error: 'MOS rundown packet not found' }),
+        });
+        return;
+      }
+
       sendJson(res, 404, { ok: false, error: 'Unknown API endpoint' });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Request failed';
@@ -864,6 +988,7 @@ const server = http.createServer(async (req, res) => {
 
 const wss = new WebSocketServer({ noServer: true });
 const syncWss = new WebSocketServer({ noServer: true, maxPayload: MAX_SYNC_PAYLOAD_BYTES });
+const proxyWss = new WebSocketServer({ noServer: true, maxPayload: DEFAULT_MAX_PROXY_BYTES + 1024 });
 
 const syncRelayCache: {
   sessionId: string | null;
@@ -972,8 +1097,50 @@ server.on('upgrade', (req, socket, head) => {
     return;
   }
 
+  if (reqUrl.pathname === '/proxy') {
+    if (!isSyncOriginAllowed(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (!isSyncAuthorized(req, reqUrl)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const slotParam = parsePositiveInt(reqUrl.searchParams.get('slot') || '');
+    if (!slotParam) {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    proxyWss.handleUpgrade(req, socket, head, (ws) => {
+      proxyWss.emit('connection', ws, req, slotParam);
+    });
+    return;
+  }
+
   wss.handleUpgrade(req, socket, head, (ws) => {
     wss.emit('connection', ws, req);
+  });
+});
+
+proxyWss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, slotId: number) => {
+  airLog.write('proxy', 'info', `Proxy ingest WS connected for slot ${slotId}`);
+  ws.on('message', (data, isBinary) => {
+    if (!isBinary) return;
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+    const result = proxyHub.ingest(slotId, buf);
+    if ('error' in result) {
+      ws.send(JSON.stringify({ ok: false, error: result.error }));
+      return;
+    }
+    broadcast({
+      type: 'PROXY_FRAME',
+      slotId,
+      dataUrl: result.record.dataUrl,
+      updatedAt: result.record.updatedAt,
+    });
   });
 });
 
@@ -1029,6 +1196,8 @@ function broadcastStatus() {
     casparPort: CASPAR_PORT,
     lastError: amcp.lastError,
     queueDepth: amcp.queueDepth,
+    osc: oscListener.getStatus(),
+    failover: failover.getStatus(),
   });
 }
 
@@ -1039,28 +1208,218 @@ function broadcastLog(direction: 'in' | 'out' | 'sys', message: string) {
     message,
     timestamp: new Date().toISOString(),
   });
+  const level = /error|failed|unauthorized|blocked/i.test(message) ? 'warn' : 'info';
+  airLog.write('status', level, message, { direction });
   const prefix = direction === 'out' ? '>>' : direction === 'in' ? '<<' : '**';
   console.log(`[bridge] ${prefix} ${message}`);
 }
 
-const amcp = new AmcpClient(CASPAR_HOST, CASPAR_PORT, broadcastStatus, broadcastLog);
+const failover = new FailoverController({
+  mainHost: CASPAR_HOST,
+  mainPort: CASPAR_PORT,
+  backupHost: CASPAR_BACKUP_HOST || null,
+  backupPort: CASPAR_BACKUP_PORT,
+  autoFailover: CASPAR_AUTO_FAILOVER,
+});
+
+// Throttled OSC audio telemetry relay (~10Hz max) so meters stay crisp without flooding WS
+const pendingSlotLevels = new Map<string, number>();
+const pendingSourceLevels = new Map<string, number>();
+let oscFlushTimer: NodeJS.Timeout | null = null;
+
+function flushOscLevels() {
+  oscFlushTimer = null;
+  if (pendingSlotLevels.size > 0) {
+    const levels: Record<string, number> = {};
+    pendingSlotLevels.forEach((v, k) => { levels[k] = v; });
+    pendingSlotLevels.clear();
+    broadcast({ type: 'AUDIO_LEVELS', levels });
+  }
+  if (pendingSourceLevels.size > 0) {
+    const levels: Record<string, number> = {};
+    pendingSourceLevels.forEach((v, k) => { levels[k] = v; });
+    pendingSourceLevels.clear();
+    broadcast({ type: 'AUDIO_SOURCE_LEVELS', levels });
+  }
+}
+
+function handleOscReadings(readings: CasparAudioReading[]) {
+  if (readings.length === 0) return;
+  const slots = lastProgramPayload?.slots ?? [];
+  const baseLayer = lastProgramPayload?.output?.baseLayer ?? 10;
+
+  for (const reading of readings) {
+    if (reading.layer === null) continue;
+    const layerKey = `${reading.channel}-${reading.layer}`;
+    const activeSrc = activeLayerSources.get(layerKey);
+    if (activeSrc?.startsWith('AUDIO:')) {
+      const srcName = activeSrc.slice(6).toUpperCase().slice(0, 64);
+      if (srcName) pendingSourceLevels.set(srcName, reading.level);
+      continue;
+    }
+
+    const matchedSlot = slots.find((s, idx) => (s.layer || baseLayer + idx) === reading.layer);
+    if (matchedSlot) {
+      pendingSlotLevels.set(String(matchedSlot.id), reading.level);
+      if (matchedSlot.ndiSource) {
+        pendingSourceLevels.set(matchedSlot.ndiSource.toUpperCase().slice(0, 64), reading.level);
+      }
+    }
+  }
+
+  if (!oscFlushTimer && (pendingSlotLevels.size > 0 || pendingSourceLevels.size > 0)) {
+    oscFlushTimer = setTimeout(flushOscLevels, 100);
+    oscFlushTimer.unref();
+  }
+}
+
+const oscListener = new CasparOscListener({
+  host: OSC_HOST,
+  port: OSC_PORT,
+  onReadings: handleOscReadings,
+  onLog: (level, msg) => airLog.write('osc', level, msg),
+});
+
+async function reconcileMainAfterReconnect() {
+  if (!lastProgramPayload || !amcp.connected || reconcilingMain) return;
+  reconcilingMain = true;
+  try {
+    const ch = Math.round(clamp(lastProgramPayload.output?.channel, 1, 16, DEFAULT_CHANNEL));
+    const reply = await amcp.send(`INFO ${ch}`);
+    const actualLayers = parseCasparInfoLayers(reply);
+    const plan = planReconciliationAmcp(lastProgramPayload, actualLayers, activeLayerSources, DEFAULT_CHANNEL);
+
+    for (const item of plan.commands) {
+      await amcp.send(item.cmd);
+      if (item.trackLayerKey) {
+        if (item.trackSource === null) activeLayerSources.delete(item.trackLayerKey);
+        else if (typeof item.trackSource === 'string') activeLayerSources.set(item.trackLayerKey, item.trackSource);
+      }
+    }
+    await amcp.send(plan.cgUpdateCommand).catch(() => {});
+
+    airLog.write('reconcile', 'info', `State reconciled on CH${ch}`, {
+      channel: ch,
+      actualLayerCount: actualLayers.size,
+      missingLayers: plan.missingLayers,
+      commandCount: plan.commands.length,
+    });
+    broadcastLog(
+      'sys',
+      `Reconciled CH${ch}: restored ${plan.missingLayers.length} missing layer(s)`,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    airLog.write('reconcile', 'warn', `State reconciliation failed: ${msg}`);
+  } finally {
+    reconcilingMain = false;
+  }
+}
+
+const amcp = new AmcpClient(
+  CASPAR_HOST,
+  CASPAR_PORT,
+  broadcastStatus,
+  broadcastLog,
+  (connected, isReconnect, error) => {
+    failover.setConnectionState('main', connected, error);
+    if (connected && isReconnect && lastProgramPayload) {
+      void reconcileMainAfterReconnect();
+    }
+  },
+  'MAIN',
+);
+
+const backupAmcp = CASPAR_BACKUP_HOST
+  ? new AmcpClient(
+      CASPAR_BACKUP_HOST,
+      CASPAR_BACKUP_PORT,
+      broadcastStatus,
+      broadcastLog,
+      (connected, _isReconnect, error) => {
+        failover.setConnectionState('backup', connected, error);
+      },
+      'BACKUP',
+    )
+  : null;
+
+function scheduleAutoOutIfNeeded(payload: SceneTakePayload, channel: number, overlayLayer: number) {
+  clearAutoOutTimer();
+  const autoOutSeconds = clamp(payload.output?.autoOutSeconds, 0, 120, 0);
+  if (!payload.showAllNames || autoOutSeconds <= 0) return;
+
+  autoOutTimer = setTimeout(() => {
+    autoOutTimer = null;
+    const hidePayload = JSON.stringify({
+      layout: String(payload.layout ?? ''),
+      showAllNames: false,
+      visibleNames: [],
+    }).replace(/[\r\n]/g, ' ');
+    const escaped = hidePayload.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const cmd = `CG ${channel}-${overlayLayer} UPDATE 1 "${escaped}"`;
+    if (amcp.connected) void amcp.send(cmd).catch(() => {});
+    if (backupAmcp?.connected) void backupAmcp.send(cmd).catch(() => {});
+    broadcast({ type: 'AUTO_OUT_FIRED', channel, overlayLayer, afterSeconds: autoOutSeconds });
+    airLog.write('auto_out', 'info', `Server Auto-Out fired on CH${channel}-L${overlayLayer}`, {
+      afterSeconds: autoOutSeconds,
+    });
+  }, Math.round(autoOutSeconds * 1000));
+  autoOutTimer.unref();
+}
 
 async function executeSceneTake(payload: SceneTakePayload) {
   if (!Array.isArray(payload.slots)) {
     throw new Error('Invalid SCENE_TAKE payload: missing slots array');
   }
 
+  lastProgramPayload = payload;
   const plan = planSceneTakeAmcp(payload, activeLayerSources, DEFAULT_CHANNEL);
+  const overlayLayer = Math.round(clamp(payload.output?.overlayLayer, 1, 999, 30));
 
-  for (const item of plan.commands) {
-    await amcp.send(item.cmd);
-    if (item.trackLayerKey) {
-      if (item.trackSource === null) {
-        activeLayerSources.delete(item.trackLayerKey);
-      } else if (typeof item.trackSource === 'string') {
-        activeLayerSources.set(item.trackLayerKey, item.trackSource);
+  let mainOk = false;
+  let mainError: string | null = null;
+  let backupOk: boolean | undefined;
+  let backupError: string | null = null;
+
+  const runOnMain = async () => {
+    for (const item of plan.commands) {
+      await amcp.send(item.cmd);
+      if (item.trackLayerKey) {
+        if (item.trackSource === null) {
+          activeLayerSources.delete(item.trackLayerKey);
+        } else if (typeof item.trackSource === 'string') {
+          activeLayerSources.set(item.trackLayerKey, item.trackSource);
+        }
       }
     }
+    await amcp.send(plan.cgUpdateCommand).catch(() => {});
+    mainOk = true;
+  };
+
+  const runOnBackup = async () => {
+    if (!backupAmcp) return;
+    try {
+      for (const item of plan.commands) {
+        await backupAmcp.send(item.cmd);
+      }
+      await backupAmcp.send(plan.cgUpdateCommand).catch(() => {});
+      backupOk = true;
+    } catch (err) {
+      backupOk = false;
+      backupError = err instanceof Error ? err.message : String(err);
+    }
+  };
+
+  try {
+    await Promise.all([
+      runOnMain().catch((err) => {
+        mainOk = false;
+        mainError = err instanceof Error ? err.message : String(err);
+      }),
+      runOnBackup(),
+    ]);
+  } finally {
+    failover.recordBatchOutcome({ mainOk, backupOk, mainError, backupError });
   }
 
   // Update authoritative reverse Tally table for external libNDI watchers
@@ -1075,10 +1434,19 @@ async function executeSceneTake(payload: SceneTakePayload) {
   }
   broadcast({ type: 'TALLY_UPDATE', ...buildTallySnapshot() });
 
-  // Forward full lower-third / voice-statement state to HTML5 overlay layer
-  await amcp.send(plan.cgUpdateCommand).catch(() => {
-    // Overlay template may not be loaded on every studio setup
+  scheduleAutoOutIfNeeded(payload, plan.channel, overlayLayer);
+
+  airLog.write('take', mainOk || backupOk ? 'info' : 'error', `SCENE_TAKE CH${plan.channel}`, {
+    channel: plan.channel,
+    slotCount: payload.slots.length,
+    commandCount: plan.commands.length,
+    mainOk,
+    ...(backupAmcp ? { backupOk } : {}),
   });
+
+  if (!mainOk && !backupOk) {
+    throw new Error(mainError || 'Both main and backup CasparCG nodes rejected SCENE_TAKE');
+  }
 }
 
 async function listSources(): Promise<string[]> {
@@ -1207,7 +1575,12 @@ wss.on('connection', (ws) => {
         ack(true);
       } else if (msg.type === 'CLEAR_CHANNEL') {
         const ch = Math.round(clamp(msg.channel, 1, 16, DEFAULT_CHANNEL));
+        clearAutoOutTimer();
+        lastProgramPayload = null;
         await amcp.send(`CLEAR ${ch}`);
+        if (backupAmcp?.connected) {
+          await backupAmcp.send(`CLEAR ${ch}`).catch(() => {});
+        }
         for (const key of Array.from(activeLayerSources.keys())) {
           if (key.startsWith(`${ch}-`)) activeLayerSources.delete(key);
         }
@@ -1221,6 +1594,18 @@ wss.on('connection', (ws) => {
         await amcp.send(`MIXER ${ch}-${layer} VOLUME ${fmt(vol)} ${fade} LINEAR`);
         ack(true);
       } else if (msg.type === 'RAW_AMCP' && typeof msg.command === 'string') {
+        if (!RAW_AMCP_ALLOWED) {
+          airLog.write('raw_amcp_blocked', 'warn', 'Blocked RAW_AMCP command outside Maintenance Mode');
+          ack(false, 'RAW_AMCP disabled unless BRIDGE_MAINTENANCE_MODE=1');
+          ws.send(
+            JSON.stringify({
+              type: 'ERROR',
+              message: 'RAW_AMCP is disabled outside Maintenance Mode',
+            }),
+          );
+          return;
+        }
+        airLog.write('raw_amcp', 'warn', `RAW_AMCP executed`, { length: msg.command.length });
         await amcp.send(msg.command);
         ack(true);
       } else {
@@ -1229,6 +1614,7 @@ wss.on('connection', (ws) => {
       }
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err);
+      airLog.write('command_error', 'error', text);
       broadcastLog('sys', `Command error: ${text}`);
       ack(false, text);
       ws.send(JSON.stringify({ type: 'ERROR', message: text }));
@@ -1236,15 +1622,71 @@ wss.on('connection', (ws) => {
   });
 });
 
+const rssMetricsTimer = setInterval(() => {
+  const mem = process.memoryUsage();
+  airLog.write('metrics', 'info', 'Bridge memory snapshot', {
+    rssBytes: mem.rss,
+    heapUsedBytes: mem.heapUsed,
+    queueDepth: amcp.queueDepth,
+    uiClients: wss.clients.size,
+    syncClients: syncWss.clients.size,
+    oscPackets: oscListener.packetCount,
+  });
+}, 5 * 60 * 1000);
+rssMetricsTimer.unref();
+
 server.listen(BRIDGE_PORT, BRIDGE_HOST, () => {
+  airLog.write('boot', 'info', 'SPLITER Bridge started', {
+    host: BRIDGE_HOST,
+    port: BRIDGE_PORT,
+    casparHost: CASPAR_HOST,
+    casparPort: CASPAR_PORT,
+    backupHost: CASPAR_BACKUP_HOST || null,
+    oscEnabled: OSC_ENABLED,
+    oscPort: OSC_PORT,
+    mosEnabled: MOS_ENABLED,
+    mosPort: MOS_PORT,
+    authRequired: Boolean(BRIDGE_API_TOKEN),
+    maintenanceMode: RAW_AMCP_ALLOWED,
+  });
   console.log(`[bridge] WebSocket listening on ws://${BRIDGE_HOST}:${BRIDGE_PORT}`);
   console.log(`[bridge] Sync relay listening on ws://${BRIDGE_HOST}:${BRIDGE_PORT}/sync`);
+  console.log(`[bridge] Proxy ingest WS listening on ws://${BRIDGE_HOST}:${BRIDGE_PORT}/proxy?slot=1`);
   console.log(`[bridge] Target CasparCG AMCP at ${CASPAR_HOST}:${CASPAR_PORT}`);
+  if (CASPAR_BACKUP_HOST) {
+    console.log(`[bridge] Backup CasparCG AMCP at ${CASPAR_BACKUP_HOST}:${CASPAR_BACKUP_PORT} (autoFailover=${CASPAR_AUTO_FAILOVER})`);
+  }
+  console.log(`[bridge] Air-Log directory: ${airLog.logDir}`);
+  if (TOKEN_RESOLUTION.autoGenerated) {
+    console.log('[bridge] Security: Auto-generated CSPRNG BRIDGE_API_TOKEN is active.');
+  }
+  if (!RAW_AMCP_ALLOWED) {
+    console.log('[bridge] Security: RAW_AMCP disabled (set BRIDGE_MAINTENANCE_MODE=1 to enable).');
+  }
   amcp.start();
+  backupAmcp?.start();
+  if (OSC_ENABLED) {
+    oscListener.start();
+  }
+  if (MOS_ENABLED) {
+    mosAdapter.start();
+  }
 });
 
-process.on('SIGINT', () => {
+const shutdown = (signal: string) => {
+  airLog.write('shutdown', 'info', `Bridge shutting down (${signal})`);
+  clearAutoOutTimer();
+  clearInterval(rssMetricsTimer);
+  if (oscFlushTimer) clearTimeout(oscFlushTimer);
+  oscListener.stop();
+  mosAdapter.stop();
+  proxyHub.closeAllStreams();
+  proxyWss.close();
   amcp.stop();
-  server.close();
-  process.exit(0);
-});
+  backupAmcp?.stop();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+};
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

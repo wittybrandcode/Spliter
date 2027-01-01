@@ -691,6 +691,61 @@ export function StudioPanel() {
 
               <div className="h-px bg-[#1f2532]" />
 
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[#9aa3b4] font-semibold">توجيه القناة الصوتية (Routing)</span>
+                  <span dir="ltr" className="text-[10px] font-mono text-[#7c8799]">
+                    {(slot.audioRouting ?? 'stereo').toUpperCase()}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1" data-testid="audio-routing-group">
+                  {(
+                    [
+                      { id: 'stereo', label: 'Stereo' },
+                      { id: 'mono-left', label: 'Left' },
+                      { id: 'mono-right', label: 'Right' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`audio-routing-${opt.id}`}
+                      aria-pressed={(slot.audioRouting ?? 'stereo') === opt.id}
+                      onClick={() => updateSlot(slot.id, { audioRouting: opt.id })}
+                      className={`h-7 text-[10px] font-mono font-bold cursor-pointer ${
+                        (slot.audioRouting ?? 'stereo') === opt.id ? 'tc-key-blue' : 'tc-key-off'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[#9aa3b4] font-semibold">الحد الأقصى للصوت (Safety Ceiling)</span>
+                    <span dir="ltr" className="font-mono font-bold text-[#e2e8f0] tabular-nums">
+                      {Math.round((slot.audioSafetyCeiling ?? 1) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1}
+                    step={0.05}
+                    data-testid="audio-safety-ceiling-slider"
+                    aria-label="Audio Safety Ceiling"
+                    value={slot.audioSafetyCeiling ?? 1}
+                    onChange={(e) =>
+                      updateSlot(slot.id, { audioSafetyCeiling: Number(e.target.value) })
+                    }
+                    className="console-slider w-full"
+                  />
+                </div>
+              </div>
+
+              <div className="h-px bg-[#1f2532]" />
+
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-[#38bdf8] font-semibold">مصدر صوت فقط مرتبط (تصريح صوتي)</span>

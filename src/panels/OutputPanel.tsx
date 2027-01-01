@@ -1,3 +1,4 @@
+import type React from 'react';
 import { useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -307,6 +308,60 @@ export function OutputPanel() {
               aria-label="Bridge Auth Token"
               className="w-full h-8 px-3 bg-[#090b0f] border border-[#2a3140] text-[11px] font-mono text-[#eef1f5] disabled:opacity-60 focus:outline-none focus:border-[#2563eb]"
             />
+
+            <div className="p-2 bg-[#0a0d12] space-y-2" dir="rtl">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#cbd5e1]">
+                  تخفيف الخلفية عند التصريح الصوتي
+                </span>
+                <button
+                  type="button"
+                  data-testid="output-voice-duck-toggle"
+                  aria-pressed={Boolean(output.voiceDuckEnabled)}
+                  onClick={() => updateOutput({ voiceDuckEnabled: !output.voiceDuckEnabled })}
+                  className={`h-7 px-2.5 text-[10px] font-bold cursor-pointer ${
+                    output.voiceDuckEnabled ? 'tc-key-blue' : 'tc-key-off'
+                  }`}
+                >
+                  {output.voiceDuckEnabled ? 'مفعّل' : 'مغلق'}
+                </button>
+              </div>
+              {output.voiceDuckEnabled && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-[#9aa3b4]">
+                    <span>مستوى الخلفية أثناء التصريح</span>
+                    <span dir="ltr" className="font-mono font-bold text-[#e2e8f0] tabular-nums">
+                      {Math.round((output.voiceDuckLevel ?? 0.35) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={0.9}
+                    step={0.05}
+                    value={output.voiceDuckLevel ?? 0.35}
+                    onChange={(e) => updateOutput({ voiceDuckLevel: Number(e.target.value) })}
+                    aria-label="Voice ducking background level"
+                    className="console-slider w-full"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1 pt-1 border-t border-[#1c2330]">
+                <label htmlFor="spliter-backup-caspar" className="text-[10px] text-[#9aa3b4] block">
+                  خادم <span dir="ltr" className="inline-block font-mono">CasparCG</span> احتياطي اختياري (للمرجع والتشغيل المزدوج)
+                </label>
+                <input
+                  id="spliter-backup-caspar"
+                  type="text"
+                  dir="ltr"
+                  value={output.backupCasparHost ?? ''}
+                  onChange={(e) => updateOutput({ backupCasparHost: e.target.value })}
+                  placeholder="192.168.1.51:5250"
+                  className="w-full h-8 px-2.5 bg-[#07090d] border border-[#2a3140] text-[11px] font-mono text-[#eef1f5] focus:outline-none focus:border-[#2563eb]"
+                />
+              </div>
+            </div>
 
             {bridgeError && (
               <p className="text-[12px] text-[#f87171] leading-snug">{bridgeError}</p>

@@ -1,6 +1,6 @@
 [package]
 name = "spliter-studio"
-version = "1.0.0"
+version = "1.1.0"
 description = "SPLITER Broadcast Studio — Stage Layout, Lower-Thirds, CasparCG & Multi-Port NDI Controller"
 authors = ["wittybrandcode"]
 edition = "2021"
@@ -26,6 +26,7 @@ futures-util = "0.3"
 sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "io-util", "time"] }
 url = "2"
+uuid = { version = "1", features = ["v4"] }
 
 [profile.release]
 panic = "abort"

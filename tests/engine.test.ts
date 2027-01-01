@@ -762,4 +762,74 @@ test('planSceneTakeAmcp generates multi-NDI video, silent audio-only layers, cro
   assert.equal(sanitizeAmcpArg('CAM-1\r\nCLEAR 1\0'), 'CAM-1  CLEAR 1');
 });
 
+test('planSceneTakeAmcp applies audioRouting PAN, safety ceiling, and voice-statement ducking', () => {
+  const active = new Map<string, string>();
+  const plan = planSceneTakeAmcp(
+    {
+      type: 'SCENE_TAKE',
+      playNewSources: true,
+      layout: 'hero-side',
+      showAllNames: true,
+      output: {
+        channel: 1,
+        baseLayer: 10,
+        overlayLayer: 30,
+        fps: 50,
+        transitionFrames: 10,
+        audioFadeFrames: 6,
+        easing: 'LINEAR',
+        ndiOutput: 'SPLITER-PGM',
+        ndiAlphaMode: 'off',
+        embedAudio: true,
+        voiceDuckEnabled: true,
+        voiceDuckLevel: 0.3,
+      },
+      slots: [
+        {
+          id: 1,
+          layer: 10,
+          ndiSource: 'BROLL-1',
+          name: 'تصريح صوتي',
+          role: 'متحدث',
+          enabled: true,
+          state: 'live',
+          visible: true,
+          fill: { x: 0, y: 0, width: 0.5, height: 1 },
+          audioMode: 'on',
+          audioRouting: 'mono-left',
+          audioSafetyCeiling: 0.8,
+          volume: 1.0,
+          displayMode: 'voice-statement',
+          showLowerThird: true,
+          audioOnlySource: 'PHONE-01',
+        },
+        {
+          id: 2,
+          layer: 11,
+          ndiSource: 'BG-CAM',
+          name: 'مراسل',
+          role: 'خلفية',
+          enabled: true,
+          state: 'live',
+          visible: true,
+          fill: { x: 0.5, y: 0, width: 0.5, height: 1 },
+          audioMode: 'on',
+          audioRouting: 'mono-right',
+          volume: 1.0,
+          displayMode: 'both',
+          showLowerThird: true,
+        },
+      ],
+    },
+    active,
+    1,
+  );
+
+  const cmds = plan.commands.map((c) => c.cmd);
+  assert.ok(cmds.includes('MIXER 1-12 VOLUME 0.8000 6 LINEAR'));
+  assert.ok(cmds.includes('MIXER 1-10 PAN -1.0000'));
+  assert.ok(cmds.includes('MIXER 1-11 VOLUME 0.3000 6 LINEAR'));
+  assert.ok(cmds.includes('MIXER 1-11 PAN 1.0000'));
+});
+
 

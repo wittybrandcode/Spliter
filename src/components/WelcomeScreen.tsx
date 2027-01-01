@@ -3,7 +3,9 @@ import {
   ArrowLeft,
   ArrowRight,
   Captions,
+  Clock,
   ExternalLink,
+  FolderOpen,
   LayoutGrid,
   MonitorPlay,
   Radio,
@@ -27,6 +29,7 @@ import {
   writePreferredLocale,
   writeShowWelcomeOnStartup,
 } from '../domain/welcomeScreenModel';
+import type { RecentProjectEntry } from '../domain/projectFile';
 import type { NavTab } from '../types';
 import { WelcomeBootStage } from './welcome/WelcomeBootStage';
 
@@ -34,6 +37,8 @@ interface WelcomeScreenProps {
   session: WelcomeSessionSummary;
   onEnterStudio: (initialTab?: NavTab) => void;
   onOpenUpdates: () => void;
+  onOpenProject?: (path?: string) => void;
+  recentProjects?: RecentProjectEntry[];
   skipBoot?: boolean;
   updateAvailableVersion?: string | null;
 }
@@ -42,6 +47,8 @@ export function WelcomeScreen({
   session,
   onEnterStudio,
   onOpenUpdates,
+  onOpenProject,
+  recentProjects = [],
   skipBoot = false,
   updateAvailableVersion = null,
 }: WelcomeScreenProps) {
@@ -404,6 +411,48 @@ export function WelcomeScreen({
                   <span>{tr('Enter Broadcast Studio', 'الدخول إلى الاستوديو')}</span>
                   <EnterArrow size={16} strokeWidth={2.2} />
                 </button>
+                {onOpenProject && (
+                  <button
+                    type="button"
+                    data-testid="welcome-open-project-btn"
+                    onClick={() => onOpenProject()}
+                    className="w-full h-9 px-3 bg-[#10151f] hover:bg-[#172030] text-[#cbd5e1] hover:text-white text-[12px] font-medium flex items-center justify-center gap-2 cursor-pointer transition-colors welcome-hairline"
+                  >
+                    <FolderOpen size={14} strokeWidth={2} />
+                    <span>
+                      {isRtl ? (
+                        <>
+                          فتح مشروع <span dir="ltr" className="inline-block font-mono">.spliter</span>
+                        </>
+                      ) : (
+                        <>Open .spliter Project</>
+                      )}
+                    </span>
+                  </button>
+                )}
+                {recentProjects.length > 0 && onOpenProject && (
+                  <div className="pt-2 border-t border-white/[0.08] space-y-1">
+                    <div className="text-[10px] font-medium text-[#94a3b8] flex items-center gap-1.5">
+                      <Clock size={11} />
+                      <span>{tr('Recent Projects', 'المشاريع الأخيرة')}</span>
+                    </div>
+                    <div className="space-y-0.5 max-h-[76px] overflow-y-auto custom-scroll">
+                      {recentProjects.slice(0, 3).map((proj, idx) => (
+                        <button
+                          key={`${proj.name}-${proj.path ?? idx}`}
+                          type="button"
+                          onClick={() => onOpenProject(proj.path)}
+                          className="w-full px-2 py-1 text-start text-[11px] text-[#cbd5e1] hover:text-white hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                        >
+                          <span className="truncate font-medium">{proj.name}</span>
+                          <span className="text-[10px] font-mono text-[#64748b] shrink-0" dir="ltr">
+                            {proj.savedAt.slice(0, 10)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="text-[11px] text-[#94a3b8] text-center">
                   {tr(
                     'All scenes, layouts, and presets are preserved locally.',

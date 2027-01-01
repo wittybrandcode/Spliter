@@ -35,6 +35,7 @@ import {
   BridgeRemoteAction,
 } from '../utils/bridgeClient';
 import { buildBridgePayload } from '../utils/amcpGenerator';
+import type { ParsedRundownCue } from '../domain/rundownImport';
 import { resolveSlotTag } from '../utils/sourceTags';
 import {
   buildDefaultCustomLayouts,
@@ -61,6 +62,16 @@ import { LeaderSyncPublisher } from '../sync/leaderPublisher';
 import { getSameOriginSyncWsUrl, isOutputWindow } from '../sync/protocol';
 import { useWindowManagerStore } from '../sync/windowManager';
 import { getNextRundownIndex } from '../utils/broadcastHelpers';
+import {
+  getOnAirLockBlockedReason,
+  isActionAllowedUnderOnAirLock,
+  StudioActionKind,
+} from '../domain/onAirLock';
+import {
+  parseProjectFile,
+  recordRecentProject,
+  serializeProjectFile,
+} from '../domain/projectFile';
 
 const STORAGE_KEY = STORAGE_KEYS.studio;
 const CUSTOM_LAYOUTS_KEY = STORAGE_KEYS.customLayouts;
@@ -647,6 +658,9 @@ export interface StudioStore {
   cleanOutputModal: boolean;
   isLeaderActive: boolean;
   activeLeaderSourceId: string | null;
+  onAirLocked: boolean;
+  lastLockWarning: string | null;
+  projectName: string;
 
   // Live Bridge runtime state (non-persisted)
   bridgeStatus: BridgeConnectionStatus;
@@ -686,6 +700,12 @@ export interface StudioStore {
   setTransitionStyle: (style: TransitionStyle) => void;
   setDirectMode: (direct: boolean) => void;
   setCleanOutputModal: (open: boolean) => void;
+  setOnAirLocked: (locked: boolean) => void;
+  toggleOnAirLocked: () => void;
+  clearLockWarning: () => void;
+  setProjectName: (name: string) => void;
+  exportProjectJson: (name?: string) => string;
+  importProjectJson: (rawJson: string, filePath?: string) => { ok: boolean; error?: string; projectName?: string };
 
   // Live switching
   take: () => void;
@@ -723,6 +743,7 @@ export interface StudioStore {
 
   // Show Rundown / Cue List
   addRundownItem: (title: string, presetId?: string | null, note?: string) => void;
+  importRundownCues: (cues: ParsedRundownCue[]) => number;
   updateRundownItem: (id: string, patch: Partial<Pick<RundownItem, 'title' | 'note'>>) => void;
   removeRundownItem: (id: string) => void;
   moveRundownItem: (id: string, direction: 'up' | 'down') => void;
@@ -927,6 +948,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
   cleanOutputModal: false,
   isLeaderActive: true,
   activeLeaderSourceId: null,
+  onAirLocked: false,
+  lastLockWarning: null,
+  projectName: 'نشرة الأخبار الرئيسية',
 
   bridgeStatus: 'disconnected',
   casparConnected: false,
@@ -1333,6 +1357,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
   deleteCustomLayout: (id) =>
     set((s) => {
+      if (!isActionAllowedUnderOnAirLock(s.onAirLocked, 'deleteCustomLayout')) {
+        return { lastLockWarning: getOnAirLockBlockedReason('deleteCustomLayout') };
+      }
       const customLayouts = s.customLayouts.filter((t) => t.id !== id);
       persistCustomLayouts(customLayouts);
       const fallback = { layout: 'hero-side' as LayoutMode, customLayoutId: null, activeCustomLayout: null };
@@ -1421,12 +1448,20 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     }),
 
   updateGeometry: (patch) =>
-    set((s) =>
-      saveAndReturn(s, {
+    set((s) => {
+      const touchesStructure =
+        patch.stageWidth !== undefined ||
+        patch.stageHeight !== undefined ||
+        patch.transparentBg !== undefined ||
+        patch.fitMode !== undefined;
+      if (touchesStructure && !isActionAllowedUnderOnAirLock(s.onAirLocked, 'updateGeometry')) {
+        return { lastLockWarning: getOnAirLockBlockedReason('updateGeometry') };
+      }
+      return saveAndReturn(s, {
         ...s.preview,
         geometry: { ...s.preview.geometry, ...patch },
-      }),
-    ),
+      });
+    }),
 
   updateNameplate: (patch) =>
     set((s) => {
@@ -1517,6 +1552,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
   deleteNameplatePreset: (id) =>
     set((s) => {
+      if (!isActionAllowedUnderOnAirLock(s.onAirLocked, 'deleteNameplatePreset')) {
+        return { lastLockWarning: getOnAirLockBlockedReason('deleteNameplatePreset') };
+      }
       const found = s.nameplatePresets.find((p) => p.id === id);
       if (!found || found.builtIn) return {};
       const nameplatePresets = s.nameplatePresets.filter((p) => p.id !== id);
@@ -1565,6 +1603,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
   removeSlot: (slotId) =>
     set((s) => {
+      if (!isActionAllowedUnderOnAirLock(s.onAirLocked, 'deleteSlot')) {
+        return { lastLockWarning: getOnAirLockBlockedReason('deleteSlot') };
+      }
       if (s.preview.slots.length <= 1) return {};
       const slots = s.preview.slots.filter((sl) => sl.id !== slotId);
       const heroSlotId = s.preview.heroSlotId === slotId ? null : s.preview.heroSlotId;
@@ -1831,6 +1872,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
   setMaxHosts: (count) =>
     set((s) => {
+      if (!isActionAllowedUnderOnAirLock(s.onAirLocked, 'setMaxHosts')) {
+        return { lastLockWarning: getOnAirLockBlockedReason('setMaxHosts') };
+      }
       const nextMax = Math.max(1, Math.min(4, Math.round(count)));
       const curHosts = getActiveHostIds(s.preview);
       const trimmedHosts = curHosts.slice(0, nextMax);
@@ -2060,6 +2104,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
   deletePreset: (presetId) =>
     set((s) => {
+      if (!isActionAllowedUnderOnAirLock(s.onAirLocked, 'deletePreset')) {
+        return { lastLockWarning: getOnAirLockBlockedReason('deletePreset') };
+      }
       const target = s.presets.find((p) => p.id === presetId);
       if (!target || target.locked || s.presets.length <= 1) return {};
       const presets = s.presets.filter((p) => p.id !== presetId);
@@ -2078,6 +2125,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
   updateOutput: (patch) =>
     set((s) => {
+      if (!isActionAllowedUnderOnAirLock(s.onAirLocked, 'updateOutput')) {
+        return { lastLockWarning: getOnAirLockBlockedReason('updateOutput') };
+      }
       const output = { ...s.output, ...patch };
       persistState({
         program: s.program,
@@ -2092,6 +2142,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     }),
 
   importSnapshotJson: (json) => {
+    const cur = get();
+    if (!isActionAllowedUnderOnAirLock(cur.onAirLocked, 'importSnapshot')) {
+      set({ lastLockWarning: getOnAirLockBlockedReason('importSnapshot') });
+      return false;
+    }
     try {
       const parsed = JSON.parse(json);
       const snap: SceneSnapshot = parsed.program ?? parsed;
@@ -2104,6 +2159,87 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
     } catch {
       return false;
     }
+  },
+
+  setOnAirLocked: (locked) => set({ onAirLocked: locked, lastLockWarning: null }),
+  toggleOnAirLocked: () =>
+    set((s) => ({ onAirLocked: !s.onAirLocked, lastLockWarning: null })),
+  clearLockWarning: () => set({ lastLockWarning: null }),
+  setProjectName: (name) => set({ projectName: name.trim() || 'Untitled Show' }),
+
+  exportProjectJson: (name) => {
+    const s = get();
+    const projectName = (name ?? s.projectName).trim() || 'Untitled Show';
+    const raw = serializeProjectFile(projectName, {
+      program: s.program,
+      preview: s.preview,
+      presets: s.presets,
+      customLayouts: s.customLayouts,
+      nameplatePresets: s.nameplatePresets,
+      voicePresets: s.voicePresets,
+      rundown: s.rundown,
+      output: s.output,
+      transitionStyle: s.transitionStyle,
+      directMode: s.directMode,
+      autoHero: s.autoHero,
+    });
+    recordRecentProject({ name: projectName, savedAt: new Date().toISOString() });
+    return raw;
+  },
+
+  importProjectJson: (rawJson, filePath) => {
+    const cur = get();
+    const blockCheck: StudioActionKind = 'importProject';
+    if (!isActionAllowedUnderOnAirLock(cur.onAirLocked, blockCheck)) {
+      const msg = getOnAirLockBlockedReason(blockCheck);
+      set({ lastLockWarning: msg });
+      return { ok: false, error: msg };
+    }
+    const parsed = parseProjectFile(rawJson);
+    if ('error' in parsed) {
+      return { ok: false, error: parsed.error };
+    }
+    const { project } = parsed;
+    const { data } = project;
+    persistState({
+      program: data.program,
+      preview: data.preview,
+      presets: data.presets,
+      output: data.output,
+      transitionStyle: data.transitionStyle,
+      directMode: data.directMode,
+      autoHero: data.autoHero,
+    });
+    persistCustomLayouts(data.customLayouts);
+    persistNameplatePresets(data.nameplatePresets);
+    persistVoicePresets(data.voicePresets);
+    persistRundown(data.rundown);
+    recordRecentProject({
+      name: project.projectName,
+      path: filePath,
+      savedAt: project.savedAt,
+    });
+    set({
+      projectName: project.projectName,
+      program: data.program,
+      preview: data.preview,
+      presets: data.presets,
+      customLayouts: data.customLayouts,
+      nameplatePresets: data.nameplatePresets,
+      voicePresets: data.voicePresets,
+      rundown: data.rundown,
+      output: data.output,
+      transitionStyle: data.transitionStyle,
+      directMode: data.directMode,
+      autoHero: data.autoHero,
+      isDirty: !snapshotsEqual(data.preview, data.program),
+      activeRundownIndex: null,
+      past: [],
+      future: [],
+      lastLockWarning: null,
+    });
+    broadcastProgram(data.program, data.transitionStyle, get().namesTriggerId);
+    return { ok: true, projectName: project.projectName };
   },
 
   syncFromExternal: (program, transitionStyle) =>
@@ -2220,7 +2356,14 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
   scanBridgeSources: () => bridgeClient.requestSources(),
 
-  clearCasparChannel: () => bridgeClient.clearChannel(get().output.casparChannel),
+  clearCasparChannel: () => {
+    const s = get();
+    if (!isActionAllowedUnderOnAirLock(s.onAirLocked, 'clearChannel')) {
+      set({ lastLockWarning: getOnAirLockBlockedReason('clearChannel') });
+      return false;
+    }
+    return bridgeClient.clearChannel(s.output.casparChannel);
+  },
 
   setAutoPushOnTake: (autoPushOnTake) => set({ autoPushOnTake }),
 
@@ -2289,6 +2432,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
   deleteVoicePreset: (id) =>
     set((s) => {
+      if (!isActionAllowedUnderOnAirLock(s.onAirLocked, 'deleteVoicePreset')) {
+        return { lastLockWarning: getOnAirLockBlockedReason('deleteVoicePreset') };
+      }
       const nextList = s.voicePresets.filter((p) => p.id !== id || p.builtIn);
       persistVoicePresets(nextList);
       return { voicePresets: nextList };
@@ -2338,6 +2484,52 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
       persistRundown(nextList);
       return { rundown: nextList };
     }),
+
+  importRundownCues: (cues) => {
+    if (!Array.isArray(cues) || cues.length === 0) return 0;
+    let added = 0;
+    set((s) => {
+      const nextItems: RundownItem[] = [];
+      cues.slice(0, 200).forEach((cue, idx) => {
+        const cleanTitle = (cue.title ?? '').trim();
+        if (!cleanTitle) return;
+        const matchedPreset = cue.presetId
+          ? s.presets.find((p) => p.id === cue.presetId || p.name === cue.presetId)
+          : null;
+        const baseSnap = matchedPreset
+          ? applyPresetToSnapshot(s.preview, matchedPreset)
+          : deepClone(s.preview);
+        const targetSlotIdx = baseSnap.slots.findIndex((sl) => sl.enabled);
+        const patchIdx = targetSlotIdx >= 0 ? targetSlotIdx : 0;
+        const patchedSlots = baseSnap.slots.map((sl, slIdx) => {
+          if (slIdx !== patchIdx) return sl;
+          return {
+            ...sl,
+            ...(cue.name ? { name: cue.name } : {}),
+            ...(cue.role ? { role: cue.role } : {}),
+            ...(cue.location ? { locationText: cue.location, showLocation: true } : {}),
+            ...(cue.displayMode ? { displayMode: cue.displayMode } : {}),
+            ...(typeof cue.autoOutSeconds === 'number'
+              ? { autoOutSeconds: cue.autoOutSeconds }
+              : {}),
+          };
+        });
+        nextItems.push({
+          id: `cue-imp-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+          title: cleanTitle,
+          presetId: matchedPreset?.id ?? null,
+          snapshot: { ...baseSnap, slots: patchedSlots },
+          note: cue.note?.trim() || undefined,
+        });
+        added += 1;
+      });
+      if (nextItems.length === 0) return {};
+      const nextList = [...s.rundown, ...nextItems];
+      persistRundown(nextList);
+      return { rundown: nextList };
+    });
+    return added;
+  },
 
   updateRundownItem: (id, patch) =>
     set((s) => {

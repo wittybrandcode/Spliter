@@ -24,6 +24,42 @@ export interface StudioRuntimeInfo {
   supportsDesktopAutoUpdate: boolean;
 }
 
+export interface BridgeConfig {
+  bridgeHost: string;
+  bridgePort: number;
+  bridgeToken: string;
+  casparHost: string;
+  casparPort: number;
+  casparChannel: number;
+  maintenanceMode: boolean;
+  autoStart: boolean;
+}
+
+export interface BridgeRuntimeStatus {
+  running: boolean;
+  pid: number | null;
+  bridgeUrl: string;
+  bridgeToken: string;
+  casparHost: string;
+  casparPort: number;
+  casparChannel: number;
+  maintenanceMode: boolean;
+  restartCount: number;
+  lastError: string | null;
+  airLogDir: string;
+}
+
+export interface SaveFileResult {
+  cancelled: boolean;
+  path: string | null;
+}
+
+export interface OpenFileResult {
+  cancelled: boolean;
+  path: string | null;
+  contents: string | null;
+}
+
 export interface StudioPlatformBridge {
   getRuntimeInfo(): StudioRuntimeInfo;
   checkForDesktopUpdate(channel: DesktopUpdateChannel): Promise<DesktopUpdateDescriptor | null>;
@@ -34,6 +70,17 @@ export interface StudioPlatformBridge {
   cancelDesktopUpdateDownload?(): Promise<void>;
   relaunchDesktopApp(): Promise<void>;
   closeMainWindow?(): Promise<void>;
+  getBridgeStatus(): Promise<BridgeRuntimeStatus | null>;
+  restartBridge(): Promise<BridgeRuntimeStatus | null>;
+  getBridgeConfig(): Promise<BridgeConfig | null>;
+  saveBridgeConfig(config: BridgeConfig, restartNow?: boolean): Promise<BridgeRuntimeStatus | null>;
+  saveProjectFile(options: {
+    suggestedName: string;
+    contents: string;
+    path?: string | null;
+  }): Promise<SaveFileResult>;
+  openProjectFile(path?: string | null): Promise<OpenFileResult>;
+  exportDiagnosticsBundle(extraJson?: string): Promise<SaveFileResult>;
 }
 
 export type TauriInvokeFn = <T = unknown>(
@@ -86,6 +133,19 @@ export function isTauriDesktopRuntime(
   return resolveGlobalTauriInvoke(win) !== null;
 }
 
+function triggerBrowserDownload(filename: string, contents: string, mimeType: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const blob = new Blob([contents], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function createBrowserPlatformBridge(): StudioPlatformBridge {
   return {
     getRuntimeInfo() {
@@ -109,6 +169,80 @@ export function createBrowserPlatformBridge(): StudioPlatformBridge {
       if (typeof window !== 'undefined') {
         window.location.reload();
       }
+    },
+    async getBridgeStatus() {
+      return null;
+    },
+    async restartBridge() {
+      return null;
+    },
+    async getBridgeConfig() {
+      return null;
+    },
+    async saveBridgeConfig() {
+      return null;
+    },
+    async saveProjectFile({ suggestedName, contents }) {
+      const filename = suggestedName.endsWith('.spliter')
+        ? suggestedName
+        : `${suggestedName}.spliter`;
+      triggerBrowserDownload(filename, contents, 'application/json;charset=utf-8');
+      return { cancelled: false, path: filename };
+    },
+    async openProjectFile() {
+      if (typeof document === 'undefined') {
+        return { cancelled: true, path: null, contents: null };
+      }
+      return new Promise<OpenFileResult>((resolve) => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.spliter,.json,application/json';
+        let settled = false;
+        const finish = (res: OpenFileResult) => {
+          if (settled) return;
+          settled = true;
+          resolve(res);
+        };
+        input.addEventListener('change', () => {
+          const file = input.files?.[0];
+          if (!file) {
+            finish({ cancelled: true, path: null, contents: null });
+            return;
+          }
+          if (file.size > 10 * 1024 * 1024) {
+            finish({ cancelled: true, path: null, contents: null });
+            return;
+          }
+          file
+            .text()
+            .then((text) => finish({ cancelled: false, path: file.name, contents: text }))
+            .catch(() => finish({ cancelled: true, path: null, contents: null }));
+        });
+        input.addEventListener('cancel', () => {
+          finish({ cancelled: true, path: null, contents: null });
+        });
+        input.click();
+      });
+    },
+    async exportDiagnosticsBundle(extraJson) {
+      let clientState: unknown = null;
+      if (extraJson) {
+        try {
+          clientState = JSON.parse(extraJson);
+        } catch {
+          clientState = { raw: extraJson.slice(0, 4096) };
+        }
+      }
+      const bundle = {
+        app: 'SPLITER',
+        version: APP_VERSION,
+        runtime: 'web',
+        exportedAt: new Date().toISOString(),
+        clientState,
+      };
+      const filename = `spliter-diagnostics-${new Date().toISOString().slice(0, 10)}.json`;
+      triggerBrowserDownload(filename, JSON.stringify(bundle, null, 2), 'application/json;charset=utf-8');
+      return { cancelled: false, path: filename };
     },
   };
 }
@@ -166,6 +300,35 @@ export function createTauriPlatformBridge(options: {
     },
     async closeMainWindow() {
       await invoke<void>('close_main_window');
+    },
+    async getBridgeStatus() {
+      return invoke<BridgeRuntimeStatus>('get_bridge_status');
+    },
+    async restartBridge() {
+      return invoke<BridgeRuntimeStatus>('restart_bridge');
+    },
+    async getBridgeConfig() {
+      return invoke<BridgeConfig>('get_bridge_config');
+    },
+    async saveBridgeConfig(config, restartNow = true) {
+      return invoke<BridgeRuntimeStatus>('save_bridge_config', { config, restartNow });
+    },
+    async saveProjectFile({ suggestedName, contents, path }) {
+      return invoke<SaveFileResult>('save_project_file', {
+        suggestedName,
+        contents,
+        path: path ?? null,
+      });
+    },
+    async openProjectFile(path) {
+      return invoke<OpenFileResult>('open_project_file', {
+        path: path ?? null,
+      });
+    },
+    async exportDiagnosticsBundle(extraJson) {
+      return invoke<SaveFileResult>('export_diagnostics_bundle', {
+        extraJson: extraJson ?? null,
+      });
     },
   };
 }

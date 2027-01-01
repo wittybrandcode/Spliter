@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -16,6 +16,7 @@
     "version:sync": "node scripts/sync-version.mjs",
     "bridge": "tsx bridge/server.ts",
     "build:desktop-server": "node scripts/build-desktop-server.mjs",
+    "bench:bridge": "node scripts/soak-bench.mjs",
     "dist:exe": "npm run build && npm run build:desktop-server && electron-builder --win nsis portable --x64"
   },
   "dependencies": {

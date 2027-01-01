@@ -6,11 +6,19 @@ import {
   classifyDesktopUpdateError,
   createDesktopUpdaterStore,
 } from './desktopUpdaterService.ts';
-import type {
-  DesktopUpdateDescriptor,
-  DesktopUpdateProgress,
-  StudioPlatformBridge,
+import {
+  createBrowserPlatformBridge,
+  type DesktopUpdateDescriptor,
+  type DesktopUpdateProgress,
+  type StudioPlatformBridge,
 } from './platformBridge.ts';
+
+function makeMockBridge(overrides: Partial<StudioPlatformBridge>): StudioPlatformBridge {
+  return {
+    ...createBrowserPlatformBridge(),
+    ...overrides,
+  };
+}
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -37,7 +45,7 @@ function makeDescriptor(version: string): DesktopUpdateDescriptor {
 }
 
 test('web runtime falls back cleanly without errors', async () => {
-  const bridge: StudioPlatformBridge = {
+  const bridge = makeMockBridge({
     getRuntimeInfo: () => ({
       runtime: 'web',
       version: '1.0.0',
@@ -47,7 +55,7 @@ test('web runtime falls back cleanly without errors', async () => {
     checkForDesktopUpdate: async () => null,
     downloadAndInstallDesktopUpdate: async () => {},
     relaunchDesktopApp: async () => {},
-  };
+  });
 
   const store = createDesktopUpdaterStore({ bridge, storage: createMemoryStorage() });
   assert.equal(await store.checkForUpdates({ silent: true }), null);
@@ -59,7 +67,7 @@ test('web runtime falls back cleanly without errors', async () => {
 });
 
 test('silent offline startup check degrades quietly to idle', async () => {
-  const bridge: StudioPlatformBridge = {
+  const bridge = makeMockBridge({
     getRuntimeInfo: () => ({
       runtime: 'tauri-windows',
       version: '1.0.0',
@@ -71,7 +79,7 @@ test('silent offline startup check degrades quietly to idle', async () => {
     },
     downloadAndInstallDesktopUpdate: async () => {},
     relaunchDesktopApp: async () => {},
-  };
+  });
 
   const store = createDesktopUpdaterStore({ bridge, storage: createMemoryStorage() });
   await store.checkForUpdates({ silent: true });
@@ -82,7 +90,7 @@ test('silent offline startup check degrades quietly to idle', async () => {
 test('skip-version suppresses matching release and clears automatically when newer arrives', async () => {
   let latest = makeDescriptor('1.4.0');
   const storage = createMemoryStorage();
-  const bridge: StudioPlatformBridge = {
+  const bridge = makeMockBridge({
     getRuntimeInfo: () => ({
       runtime: 'tauri-windows',
       version: '1.0.0',
@@ -92,7 +100,7 @@ test('skip-version suppresses matching release and clears automatically when new
     checkForDesktopUpdate: async () => latest,
     downloadAndInstallDesktopUpdate: async () => {},
     relaunchDesktopApp: async () => {},
-  };
+  });
 
   const store = createDesktopUpdaterStore({ bridge, storage });
   await store.checkForUpdates({ silent: true, openModalIfFound: true });
@@ -114,7 +122,7 @@ test('skip-version suppresses matching release and clears automatically when new
 
 test('pre-install backup failure aborts with precheck error before download', async () => {
   let downloaded = false;
-  const bridge: StudioPlatformBridge = {
+  const bridge = makeMockBridge({
     getRuntimeInfo: () => ({
       runtime: 'tauri-windows',
       version: '1.0.0',
@@ -126,7 +134,7 @@ test('pre-install backup failure aborts with precheck error before download', as
       downloaded = true;
     },
     relaunchDesktopApp: async () => {},
-  };
+  });
 
   const store = createDesktopUpdaterStore({ bridge, storage: createMemoryStorage() });
   await store.checkForUpdates({ silent: false });
@@ -144,7 +152,7 @@ test('pre-install backup failure aborts with precheck error before download', as
 
 test('network failure and integrity failure classify accurately and allow retry', async () => {
   let failWith = 'Connection reset by peer';
-  const bridge: StudioPlatformBridge = {
+  const bridge = makeMockBridge({
     getRuntimeInfo: () => ({
       runtime: 'tauri-windows',
       version: '1.0.0',
@@ -156,7 +164,7 @@ test('network failure and integrity failure classify accurately and allow retry'
       if (failWith) throw new Error(failWith);
     },
     relaunchDesktopApp: async () => {},
-  };
+  });
 
   const store = createDesktopUpdaterStore({ bridge, storage: createMemoryStorage() });
   await store.checkForUpdates({ silent: false });
@@ -179,7 +187,7 @@ test('double-click guard blocks concurrent installs and cancel drops stale callb
   let emitProgress: ((p: DesktopUpdateProgress) => void) | null = null;
   let cancelCalls = 0;
 
-  const bridge: StudioPlatformBridge = {
+  const bridge = makeMockBridge({
     getRuntimeInfo: () => ({
       runtime: 'tauri-windows',
       version: '1.0.0',
@@ -197,7 +205,7 @@ test('double-click guard blocks concurrent installs and cancel drops stale callb
       cancelCalls += 1;
     },
     relaunchDesktopApp: async () => {},
-  };
+  });
 
   const store = createDesktopUpdaterStore({ bridge, storage: createMemoryStorage() });
   await store.checkForUpdates({ silent: false });

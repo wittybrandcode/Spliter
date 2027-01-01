@@ -49,6 +49,7 @@ export interface CustomLayoutTemplate {
 export type SafeZoneProfile = 'full' | 'broadcast-90' | 'news-ticker';
 export type OfflineBehavior = 'hold' | 'hide' | 'expand';
 export type AudioMode = 'afv' | 'on' | 'mute';
+export type AudioRoutingMode = 'stereo' | 'mono-left' | 'mono-right';
 export type SignalStatus = 'online' | 'reconnecting' | 'offline';
 export type TransitionStyle = 'cut' | 'smooth' | 'snappy';
 export type HeroSide = 'left' | 'right';
@@ -105,6 +106,8 @@ export interface SlotConfig {
   saturation?: number; // 0..200 (%) default 100
   warmth?: number; // -50..50 default 0
   audioDelayMs?: number; // 0..500 ms lip-sync delay
+  audioRouting?: AudioRoutingMode; // optional channel routing (default stereo)
+  audioSafetyCeiling?: number; // 0.5..1.0 linear safety limiter ceiling
   frozenTest?: boolean; // manual freeze-frame simulation
   sourceLocked?: boolean;
   sourceTag?: SourceTag;
@@ -312,6 +315,9 @@ export interface OutputSettings {
   outputNdiName: string;
   ndiAlphaMode?: 'off' | 'straight' | 'fill-key';
   embedAudio?: boolean;
+  voiceDuckEnabled?: boolean;
+  voiceDuckLevel?: number; // 0.1..0.9 multiplier for background audio during voice-statement
+  backupCasparHost?: string;
   bridgeUrl: string;
   bridgeToken?: string;
 }

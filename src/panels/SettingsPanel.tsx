@@ -1,17 +1,24 @@
 import {
   CircleSlash,
+  ClipboardCheck,
+  Clock,
   Crop,
+  Download,
   EyeOff,
   FastForward,
+  FolderOpen,
   GitCompare,
   Grid3x3,
   Maximize2,
   PanelBottom,
   PauseCircle,
+  RefreshCw,
   RotateCcw,
+  Save,
   Scan,
   Scissors,
   Shield,
+  ShieldAlert,
   Square,
   UserCheck,
   Waves,
@@ -24,6 +31,7 @@ import { OfflineBehavior, SafeZoneProfile, TransitionStyle } from '../types';
 import { SmartNumberInput } from '../components/SmartNumberInput';
 import { useUiStore } from '../store/useUiStore';
 import { APP_RELEASE_INFO } from '../domain/appVersion';
+import type { BridgeRuntimeStatus } from '../services/platformBridge';
 
 const STAGE_PRESETS = [
   { label: '1080p', w: 1920, h: 1080 },
@@ -61,9 +69,30 @@ const OFFLINE_OPTIONS: { id: OfflineBehavior; label: string; Icon: typeof PauseC
 interface SettingsPanelProps {
   onOpenUpdates?: () => void;
   onOpenWelcome?: () => void;
+  onSaveProject?: () => void;
+  onOpenProject?: () => void;
+  onExportDiagnostics?: () => void;
+  onOpenPreShowCheck?: () => void;
+  showStudioClock?: boolean;
+  onToggleStudioClock?: () => void;
+  projectActionNotice?: string | null;
+  managedBridgeStatus?: BridgeRuntimeStatus | null;
+  onRestartManagedBridge?: () => void;
 }
 
-export function SettingsPanel({ onOpenUpdates, onOpenWelcome }: SettingsPanelProps = {}) {
+export function SettingsPanel({
+  onOpenUpdates,
+  onOpenWelcome,
+  onSaveProject,
+  onOpenProject,
+  onExportDiagnostics,
+  onOpenPreShowCheck,
+  showStudioClock,
+  onToggleStudioClock,
+  projectActionNotice,
+  managedBridgeStatus,
+  onRestartManagedBridge,
+}: SettingsPanelProps = {}) {
   const {
     preview,
     output,
@@ -78,6 +107,10 @@ export function SettingsPanel({ onOpenUpdates, onOpenWelcome }: SettingsPanelPro
     setMaxHosts,
     updateGeometry,
     updateOutput,
+    projectName,
+    setProjectName,
+    onAirLocked,
+    toggleOnAirLocked,
   } = useStudioStore();
   const showOptionalExtras = useUiStore((s) => s.showOptionalExtras);
   const setShowOptionalExtras = useUiStore((s) => s.setShowOptionalExtras);
@@ -624,12 +657,12 @@ export function SettingsPanel({ onOpenUpdates, onOpenWelcome }: SettingsPanelPro
         </div>
       </section>
 
-      <section className="pt-3 border-t border-[#1c212c] space-y-2">
+      <section dir="rtl" className="pt-3 border-t border-[#1c212c] space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <h3 className="text-[12px] font-bold text-[#e2e8f0]">إضافات البث الاختيارية</h3>
             <p className="text-[11px] text-[#7c8799] leading-snug">
-              قائمة الفحص والطبقات العامة غير المطلوبة لمخرج NDI النظيف.
+              قائمة الفحص والطبقات العامة غير المطلوبة لمخرج <span dir="ltr" className="inline-block">NDI</span> النظيف.
             </p>
           </div>
           <button
@@ -641,6 +674,165 @@ export function SettingsPanel({ onOpenUpdates, onOpenWelcome }: SettingsPanelPro
             {showOptionalExtras ? 'مفعّل' : 'مخفي'}
           </button>
         </div>
+      </section>
+
+      {/* Project Files (.spliter), On-Air Safe Lock & Diagnostics */}
+      <section
+        dir="rtl"
+        data-testid="settings-project-section"
+        className="pt-3 border-t border-[#1c212c] space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[12px] font-bold text-[#e2e8f0]">المشروع والتشغيل الآمن</h3>
+          <span className="text-[10px] font-mono text-[#7c8799]" dir="ltr">
+            .spliter
+          </span>
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor="spliter-project-name"
+            className="text-[11px] text-[#9aa3b4] block"
+          >
+            اسم المشروع الحالي
+          </label>
+          <input
+            id="spliter-project-name"
+            data-testid="settings-project-name"
+            type="text"
+            dir="auto"
+            value={projectName}
+            onChange={(e) => setProjectName(e.target.value)}
+            maxLength={80}
+            className="w-full h-9 px-2.5 bg-[#090b0f] text-[12px] text-white outline-none focus:bg-[#0d1118]"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            data-testid="settings-save-project"
+            onClick={onSaveProject}
+            className="h-9 tc-key-blue text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Save size={14} strokeWidth={2.2} />
+            <span>حفظ المشروع</span>
+          </button>
+          <button
+            type="button"
+            data-testid="settings-open-project"
+            onClick={onOpenProject}
+            className="h-9 tc-key-off text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <FolderOpen size={14} strokeWidth={2.2} />
+            <span>فتح مشروع</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          data-testid="settings-on-air-lock"
+          aria-pressed={onAirLocked}
+          onClick={toggleOnAirLocked}
+          className={`w-full h-9 px-3 text-[11px] font-bold flex items-center justify-between cursor-pointer transition-colors ${
+            onAirLocked ? 'tc-key-orange' : 'tc-key-off'
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            {onAirLocked ? <ShieldAlert size={14} strokeWidth={2.3} /> : <Shield size={14} strokeWidth={2.1} />}
+            <span>
+              قفل وضع الهواء <span dir="ltr" className="inline-block font-mono text-[10px]">(On-Air Lock)</span>
+            </span>
+          </span>
+          <span>{onAirLocked ? 'مفعّل' : 'مفتوح'}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="settings-export-diagnostics"
+          onClick={onExportDiagnostics}
+          className="w-full h-9 px-3 tc-key-off text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+        >
+          <Download size={14} strokeWidth={2.2} />
+          <span>
+            تصدير حزمة التشخيص <span dir="ltr" className="inline-block font-mono text-[10px]">(Air-Log)</span>
+          </span>
+        </button>
+
+        {onOpenPreShowCheck && (
+          <button
+            type="button"
+            data-testid="settings-preshow-check"
+            onClick={onOpenPreShowCheck}
+            className="w-full h-9 px-3 tc-key-green text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <ClipboardCheck size={14} strokeWidth={2.2} />
+            <span>فحص جاهزية ما قبل البث</span>
+          </button>
+        )}
+
+        {onToggleStudioClock && (
+          <button
+            type="button"
+            data-testid="settings-studio-clock-toggle"
+            aria-pressed={Boolean(showStudioClock)}
+            onClick={onToggleStudioClock}
+            className={`w-full h-9 px-3 text-[11px] font-bold flex items-center justify-between cursor-pointer ${
+              showStudioClock ? 'tc-key-blue' : 'tc-key-off'
+            }`}
+          >
+            <span className="flex items-center gap-1.5">
+              <Clock size={14} strokeWidth={2.2} />
+              <span>ساعة الاستوديو المرجعية</span>
+            </span>
+            <span>{showStudioClock ? 'ظاهرة' : 'مخفية'}</span>
+          </button>
+        )}
+
+        {managedBridgeStatus && (
+          <div className="p-2.5 bg-[#0a0d12] space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-[#9aa3b4] font-semibold">الجسر المدمج (Desktop)</span>
+              <span
+                className={`font-mono font-bold ${
+                  managedBridgeStatus.running ? 'text-[#22c55e]' : 'text-[#f59e0b]'
+                }`}
+              >
+                {managedBridgeStatus.running ? 'RUNNING' : 'STOPPED'}
+              </span>
+            </div>
+            <div className="text-[10px] font-mono text-[#7c8799] flex items-center justify-between gap-2" dir="ltr">
+              <span className="truncate">{managedBridgeStatus.bridgeUrl}</span>
+              <span>CH {managedBridgeStatus.casparChannel}</span>
+            </div>
+            {managedBridgeStatus.lastError && (
+              <div className="text-[10px] text-[#fca5a5] leading-snug" dir="ltr">
+                {managedBridgeStatus.lastError}
+              </div>
+            )}
+            {onRestartManagedBridge && (
+              <button
+                type="button"
+                data-testid="settings-restart-bridge"
+                onClick={onRestartManagedBridge}
+                className="w-full h-8 tc-key-off text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw size={13} strokeWidth={2.2} />
+                <span>إعادة تشغيل الجسر</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {projectActionNotice && (
+          <div
+            role="status"
+            data-testid="settings-project-notice"
+            className="px-2.5 py-1.5 bg-[#0a1628] text-[11px] text-[#bfdbfe] leading-snug"
+          >
+            {projectActionNotice}
+          </div>
+        )}
       </section>
 
       <section dir="rtl" className="pt-3 border-t border-[#1c212c] space-y-2.5">

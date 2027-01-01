@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..');
-const searchDirs = [path.join(root, 'src'), path.join(root, 'tests')];
+const searchDirs = [path.join(root, 'src'), path.join(root, 'tests'), path.join(root, 'bridge')];
 
 function collectTests(dir, acc = []) {
   if (!fs.existsSync(dir)) return acc;

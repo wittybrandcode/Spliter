@@ -68,6 +68,22 @@ test('tauri bridge invokes expected Rust commands and forwards progress events',
   await bridge.cancelDesktopUpdateDownload?.();
   await bridge.relaunchDesktopApp();
   await bridge.closeMainWindow?.();
+  await bridge.getBridgeStatus();
+  await bridge.restartBridge();
+  await bridge.getBridgeConfig();
+  await bridge.saveBridgeConfig({
+    bridgeHost: '127.0.0.1',
+    bridgePort: 8080,
+    bridgeToken: 'abc',
+    casparHost: '127.0.0.1',
+    casparPort: 5250,
+    casparChannel: 1,
+    maintenanceMode: false,
+    autoStart: true,
+  });
+  await bridge.saveProjectFile({ suggestedName: 'news.spliter', contents: '{}' });
+  await bridge.openProjectFile();
+  await bridge.exportDiagnosticsBundle('{"ok":true}');
 
   assert.deepEqual(
     calls.map((c) => c.cmd),
@@ -77,7 +93,34 @@ test('tauri bridge invokes expected Rust commands and forwards progress events',
       'cancel_update_download',
       'apply_staged_update_and_relaunch',
       'close_main_window',
+      'get_bridge_status',
+      'restart_bridge',
+      'get_bridge_config',
+      'save_bridge_config',
+      'save_project_file',
+      'open_project_file',
+      'export_diagnostics_bundle',
     ],
+  );
+});
+
+test('browser bridge returns null for desktop-only managed bridge APIs', async () => {
+  const bridge = createBrowserPlatformBridge();
+  assert.equal(await bridge.getBridgeStatus(), null);
+  assert.equal(await bridge.restartBridge(), null);
+  assert.equal(await bridge.getBridgeConfig(), null);
+  assert.equal(
+    await bridge.saveBridgeConfig({
+      bridgeHost: '127.0.0.1',
+      bridgePort: 8080,
+      bridgeToken: 't',
+      casparHost: '127.0.0.1',
+      casparPort: 5250,
+      casparChannel: 1,
+      maintenanceMode: false,
+      autoStart: true,
+    }),
+    null,
   );
 });
 

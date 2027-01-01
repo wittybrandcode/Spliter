@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "name": "SPLITER Broadcast Studio — Control Room Deck",
+  "description": "Ready-to-use Bitfocus Companion / Stream Deck HTTP action profile for SPLITER local bridge.",
+  "connection": {
+    "baseUrl": "http://127.0.0.1:8080",
+    "authHeader": "Authorization: Bearer {{SPLITER_BRIDGE_API_TOKEN}}",
+    "tallyPollUrl": "http://127.0.0.1:8080/api/v1/tally",
+    "tallyPollIntervalMs": 500
+  },
+  "actions": [
+    {
+      "id": "take",
+      "label": "TAKE",
+      "color": "#dc2626",
+      "method": "POST",
+      "path": "/api/v1/take",
+      "description": "Cut or transition Preview (PVW) to Program (PGM)."
+    },
+    {
+      "id": "names-trigger",
+      "label": "LOWER-THIRD",
+      "color": "#2563eb",
+      "method": "POST",
+      "path": "/api/v1/names/trigger",
+      "description": "Toggle or push active lower-third titles to Program."
+    },
+    {
+      "id": "clear-ch1",
+      "label": "CLEAR CH1",
+      "color": "#7f1d1d",
+      "method": "POST",
+      "path": "/api/v1/clear?channel=1",
+      "description": "Emergency clear for CasparCG Channel 1."
+    },
+    {
+      "id": "auto-hero-lock",
+      "label": "HERO LOCK",
+      "color": "#d97706",
+      "method": "POST",
+      "path": "/api/v1/auto-hero/lock",
+      "description": "Toggle Auto-Hero voice switching lock."
+    },
+    { "id": "preset-1", "label": "PRESET 1", "color": "#1e3a8a", "method": "POST", "path": "/api/v1/preset/1?take=0" },
+    { "id": "preset-2", "label": "PRESET 2", "color": "#1e3a8a", "method": "POST", "path": "/api/v1/preset/2?take=0" },
+    { "id": "preset-3", "label": "PRESET 3", "color": "#1e3a8a", "method": "POST", "path": "/api/v1/preset/3?take=0" },
+    { "id": "preset-4", "label": "PRESET 4", "color": "#1e3a8a", "method": "POST", "path": "/api/v1/preset/4?take=0" },
+    { "id": "preset-5", "label": "PRESET 5", "color": "#1e3a8a", "method": "POST", "path": "/api/v1/preset/5?take=0" },
+    { "id": "preset-6", "label": "PRESET 6", "color": "#1e3a8a", "method": "POST", "path": "/api/v1/preset/6?take=0" },
+    { "id": "preset-7", "label": "PRESET 7", "color": "#1e3a8a", "method": "POST", "path": "/api/v1/preset/7?take=0" },
+    { "id": "hero-1", "label": "HERO 1", "color": "#065f46", "method": "POST", "path": "/api/v1/hero/1" },
+    { "id": "hero-2", "label": "HERO 2", "color": "#065f46", "method": "POST", "path": "/api/v1/hero/2" },
+    { "id": "hero-3", "label": "HERO 3", "color": "#065f46", "method": "POST", "path": "/api/v1/hero/3" },
+    { "id": "hero-4", "label": "HERO 4", "color": "#065f46", "method": "POST", "path": "/api/v1/hero/4" },
+    { "id": "mute-1", "label": "MUTE 1", "color": "#374151", "method": "POST", "path": "/api/v1/slot/1/audio?mode=mute" },
+    { "id": "mute-2", "label": "MUTE 2", "color": "#374151", "method": "POST", "path": "/api/v1/slot/2/audio?mode=mute" },
+    { "id": "mute-3", "label": "MUTE 3", "color": "#374151", "method": "POST", "path": "/api/v1/slot/3/audio?mode=mute" },
+    { "id": "mute-4", "label": "MUTE 4", "color": "#374151", "method": "POST", "path": "/api/v1/slot/4/audio?mode=mute" },
+    { "id": "failover-main", "label": "MAIN CG", "color": "#14532d", "method": "POST", "path": "/api/v1/failover/target", "body": { "target": "main" } },
+    { "id": "failover-backup", "label": "BACKUP CG", "color": "#9a3412", "method": "POST", "path": "/api/v1/failover/target", "body": { "target": "backup" } }
+  ]
+}

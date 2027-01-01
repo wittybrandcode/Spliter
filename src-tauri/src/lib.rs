@@ -1,13 +1,16 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 use tokio::io::AsyncWriteExt;
 use url::Url;
+use uuid::Uuid;
 
 const GITHUB_OWNER: &str = "wittybrandcode";
 const GITHUB_REPO: &str = "Spliter";
@@ -16,6 +19,7 @@ const EXE_BINARY_NAME: &str = "spliter-studio";
 const UPDATE_PROGRESS_EVENT: &str = "spliter://update-progress";
 const MIN_INSTALLER_BYTES: u64 = 100 * 1024;
 const MAX_REDIRECT_HOPS: usize = 8;
+const MAX_PROJECT_BACKUPS: usize = 10;
 
 const ALLOWED_UPDATE_HOSTS: &[&str] = &[
     "api.github.com",
@@ -27,6 +31,341 @@ const ALLOWED_UPDATE_HOSTS: &[&str] = &[
 
 struct StagedUpdateState(Mutex<Option<PathBuf>>);
 struct UpdateCancelState(Arc<AtomicBool>);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BridgeConfig {
+    bridge_host: String,
+    bridge_port: u16,
+    bridge_token: String,
+    caspar_host: String,
+    caspar_port: u16,
+    caspar_channel: u8,
+    maintenance_mode: bool,
+    auto_start: bool,
+}
+
+impl Default for BridgeConfig {
+    fn default() -> Self {
+        Self {
+            bridge_host: "127.0.0.1".to_string(),
+            bridge_port: 8080,
+            bridge_token: generate_bridge_token(),
+            caspar_host: "127.0.0.1".to_string(),
+            caspar_port: 5250,
+            caspar_channel: 1,
+            maintenance_mode: false,
+            auto_start: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BridgeRuntimeStatus {
+    running: bool,
+    pid: Option<u32>,
+    bridge_url: String,
+    bridge_token: String,
+    caspar_host: String,
+    caspar_port: u16,
+    caspar_channel: u8,
+    maintenance_mode: bool,
+    restart_count: u32,
+    last_error: Option<String>,
+    air_log_dir: String,
+}
+
+struct BridgeProcessState {
+    config: Mutex<BridgeConfig>,
+    child: Mutex<Option<Child>>,
+    restart_count: Mutex<u32>,
+    last_error: Mutex<Option<String>>,
+    air_log_dir: Mutex<PathBuf>,
+    shutting_down: Arc<AtomicBool>,
+}
+
+pub fn compute_watchdog_backoff_secs(consecutive_failures: u32) -> u64 {
+    match consecutive_failures {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        3 => 8,
+        _ => 15,
+    }
+}
+
+fn generate_bridge_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn validate_bridge_config(cfg: &BridgeConfig) -> Result<(), String> {
+    let host = cfg.bridge_host.trim();
+    if host.is_empty() || host.len() > 128 || host.contains(char::is_whitespace) {
+        return Err("Invalid bridge host".to_string());
+    }
+    let chost = cfg.caspar_host.trim();
+    if chost.is_empty() || chost.len() > 128 || chost.contains(char::is_whitespace) {
+        return Err("Invalid CasparCG host".to_string());
+    }
+    if cfg.bridge_port < 1024 {
+        return Err("Bridge port must be >= 1024".to_string());
+    }
+    if cfg.caspar_port == 0 {
+        return Err("CasparCG port must be > 0".to_string());
+    }
+    if cfg.caspar_channel == 0 || cfg.caspar_channel > 16 {
+        return Err("CasparCG channel must be between 1 and 16".to_string());
+    }
+    Ok(())
+}
+
+fn resolve_app_data_dir(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join(format!("{}-Data", APP_NAME)))
+}
+
+fn resolve_bridge_script_path(app: &AppHandle) -> Option<PathBuf> {
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let candidates = [
+            res_dir.join("bridge.cjs"),
+            res_dir.join("dist-server").join("bridge.cjs"),
+            res_dir.join("_up_").join("dist-server").join("bridge.cjs"),
+        ];
+        for c in candidates {
+            if c.exists() {
+                return Some(c);
+            }
+        }
+    }
+    let local_dev = PathBuf::from("dist-server").join("bridge.cjs");
+    if local_dev.exists() {
+        return Some(local_dev);
+    }
+    None
+}
+
+fn load_or_create_bridge_config(data_dir: &Path) -> BridgeConfig {
+    let path = data_dir.join("bridge-config.json");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(mut parsed) = serde_json::from_str::<BridgeConfig>(&raw) {
+            if parsed.bridge_token.trim().is_empty() {
+                parsed.bridge_token = generate_bridge_token();
+            }
+            if validate_bridge_config(&parsed).is_ok() {
+                return parsed;
+            }
+        }
+    }
+    let cfg = BridgeConfig::default();
+    let _ = std::fs::create_dir_all(data_dir);
+    if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+        let _ = write_file_atomically(&path, json.as_bytes());
+    }
+    cfg
+}
+
+fn write_file_atomically(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating parent directory: {}", e))?;
+    }
+    let tmp_name = format!(
+        "{}.{}.tmp",
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("spliter"),
+        Uuid::new_v4().simple()
+    );
+    let tmp_path = target.with_file_name(tmp_name);
+    {
+        let mut f = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("Failed creating temp file: {}", e))?;
+        f.write_all(bytes)
+            .map_err(|e| format!("Failed writing temp file: {}", e))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed flushing temp file: {}", e))?;
+    }
+    if target.exists() {
+        let _ = std::fs::remove_file(target);
+    }
+    std::fs::rename(&tmp_path, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("Failed committing atomic write: {}", e)
+    })
+}
+
+fn sanitize_backup_stem(raw: &str) -> String {
+    let filtered: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = filtered.trim_matches('_');
+    if trimmed.is_empty() {
+        "show".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    }
+}
+
+fn rotate_project_backup(backup_dir: &Path, stem: &str, existing_file: &Path) {
+    if !existing_file.exists() {
+        return;
+    }
+    if std::fs::create_dir_all(backup_dir).is_err() {
+        return;
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup_name = format!("{}-{}.spliter.bak", sanitize_backup_stem(stem), ts);
+    let backup_path = backup_dir.join(backup_name);
+    let _ = std::fs::copy(existing_file, &backup_path);
+
+    if let Ok(read_dir) = std::fs::read_dir(backup_dir) {
+        let mut backups: Vec<(String, PathBuf)> = read_dir
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_string();
+                if name.ends_with(".spliter.bak") {
+                    Some((name, e.path()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        backups.sort_by(|a, b| a.0.cmp(&b.0));
+        while backups.len() > MAX_PROJECT_BACKUPS {
+            let (_, old_path) = backups.remove(0);
+            let _ = std::fs::remove_file(old_path);
+        }
+    }
+}
+
+fn stop_bridge_child(state: &BridgeProcessState) {
+    if let Ok(mut guard) = state.child.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn_bridge_child(app: &AppHandle, state: &BridgeProcessState) -> Result<u32, String> {
+    stop_bridge_child(state);
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Bridge config lock poisoned".to_string())?
+        .clone();
+    let Some(script_path) = resolve_bridge_script_path(app) else {
+        let msg = "Bundled bridge.cjs resource not found".to_string();
+        if let Ok(mut err_g) = state.last_error.lock() {
+            *err_g = Some(msg.clone());
+        }
+        return Err(msg);
+    };
+
+    let air_log_dir = state
+        .air_log_dir
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| std::env::temp_dir().join("SPLITER-Logs"));
+    let _ = std::fs::create_dir_all(&air_log_dir);
+
+    let mut cmd = Command::new("node");
+    cmd.arg(script_path)
+        .env("BRIDGE_HOST", &cfg.bridge_host)
+        .env("BRIDGE_PORT", cfg.bridge_port.to_string())
+        .env("BRIDGE_API_TOKEN", &cfg.bridge_token)
+        .env("BRIDGE_REQUIRE_TOKEN", "1")
+        .env("BRIDGE_MAINTENANCE_MODE", if cfg.maintenance_mode { "1" } else { "0" })
+        .env("CASPAR_HOST", &cfg.caspar_host)
+        .env("CASPAR_PORT", cfg.caspar_port.to_string())
+        .env("CASPAR_CHANNEL", cfg.caspar_channel.to_string())
+        .env("AIRLOG_DIR", air_log_dir.as_os_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    match cmd.spawn() {
+        Ok(child) => {
+            let pid = child.id();
+            if let Ok(mut guard) = state.child.lock() {
+                *guard = Some(child);
+            }
+            if let Ok(mut err_g) = state.last_error.lock() {
+                *err_g = None;
+            }
+            Ok(pid)
+        }
+        Err(e) => {
+            let msg = format!("Failed to start managed bridge (ensure Node.js is installed): {}", e);
+            if let Ok(mut err_g) = state.last_error.lock() {
+                *err_g = Some(msg.clone());
+            }
+            Err(msg)
+        }
+    }
+}
+
+fn current_bridge_status(state: &BridgeProcessState) -> BridgeRuntimeStatus {
+    let cfg = state.config.lock().map(|g| g.clone()).unwrap_or_default();
+    let (running, pid) = state
+        .child
+        .lock()
+        .map(|mut guard| {
+            if let Some(child) = guard.as_mut() {
+                match child.try_wait() {
+                    Ok(None) => (true, Some(child.id())),
+                    _ => {
+                        *guard = None;
+                        (false, None)
+                    }
+                }
+            } else {
+                (false, None)
+            }
+        })
+        .unwrap_or((false, None));
+    let restart_count = state.restart_count.lock().map(|g| *g).unwrap_or(0);
+    let last_error = state.last_error.lock().ok().and_then(|g| g.clone());
+    let air_log_dir = state
+        .air_log_dir
+        .lock()
+        .map(|g| g.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    BridgeRuntimeStatus {
+        running,
+        pid,
+        bridge_url: format!("ws://{}:{}", cfg.bridge_host, cfg.bridge_port),
+        bridge_token: cfg.bridge_token,
+        caspar_host: cfg.caspar_host,
+        caspar_port: cfg.caspar_port,
+        caspar_channel: cfg.caspar_channel,
+        maintenance_mode: cfg.maintenance_mode,
+        restart_count,
+        last_error,
+        air_log_dir,
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct GithubAsset {
@@ -688,8 +1027,300 @@ Remove-Item -Path $setupPath -Force -ErrorAction SilentlyContinue
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveFileResult {
+    cancelled: bool,
+    path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenFileResult {
+    cancelled: bool,
+    path: Option<String>,
+    contents: Option<String>,
+}
+
+const MAX_PROJECT_FILE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_DIAGNOSTICS_EXTRA_BYTES: usize = 2 * 1024 * 1024;
+
+#[tauri::command]
+fn get_bridge_status(state: State<'_, BridgeProcessState>) -> Result<BridgeRuntimeStatus, String> {
+    Ok(current_bridge_status(&state))
+}
+
+#[tauri::command]
+fn restart_bridge(
+    app: AppHandle,
+    state: State<'_, BridgeProcessState>,
+) -> Result<BridgeRuntimeStatus, String> {
+    if let Ok(mut count) = state.restart_count.lock() {
+        *count = count.saturating_add(1);
+    }
+    let _ = spawn_bridge_child(&app, &state);
+    Ok(current_bridge_status(&state))
+}
+
+#[tauri::command]
+fn get_bridge_config(state: State<'_, BridgeProcessState>) -> Result<BridgeConfig, String> {
+    let cfg = state
+        .config
+        .lock()
+        .map_err(|_| "Bridge config lock poisoned".to_string())?
+        .clone();
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn save_bridge_config(
+    app: AppHandle,
+    state: State<'_, BridgeProcessState>,
+    mut config: BridgeConfig,
+    restart_now: Option<bool>,
+) -> Result<BridgeRuntimeStatus, String> {
+    config.bridge_host = config.bridge_host.trim().to_string();
+    config.caspar_host = config.caspar_host.trim().to_string();
+    if config.bridge_token.trim().is_empty() {
+        config.bridge_token = generate_bridge_token();
+    }
+    validate_bridge_config(&config)?;
+
+    let data_dir = resolve_app_data_dir(&app);
+    let cfg_path = data_dir.join("bridge-config.json");
+    let json = serde_json::to_string_pretty(&config)
+        .map_err(|e| format!("Failed serializing bridge config: {}", e))?;
+    write_file_atomically(&cfg_path, json.as_bytes())?;
+
+    if let Ok(mut guard) = state.config.lock() {
+        *guard = config;
+    }
+
+    if restart_now.unwrap_or(true) {
+        if let Ok(mut count) = state.restart_count.lock() {
+            *count = count.saturating_add(1);
+        }
+        let _ = spawn_bridge_child(&app, &state);
+    }
+
+    Ok(current_bridge_status(&state))
+}
+
+#[tauri::command]
+async fn save_project_file(
+    app: AppHandle,
+    suggested_name: String,
+    contents: String,
+    path: Option<String>,
+) -> Result<SaveFileResult, String> {
+    if (contents.len() as u64) > MAX_PROJECT_FILE_BYTES {
+        return Err("Project file exceeds maximum allowed size (10 MB)".to_string());
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(&contents).map_err(|_| "Invalid project JSON payload".to_string())?;
+    let format_ok = parsed
+        .get("format")
+        .and_then(|v| v.as_str())
+        .map(|f| f == "spliter-studio-project")
+        .unwrap_or(false);
+    if !format_ok {
+        return Err("Invalid project file format marker".to_string());
+    }
+
+    let target_path: Option<PathBuf> = match path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(existing) => Some(PathBuf::from(existing)),
+        None => {
+            use tauri_plugin_dialog::DialogExt;
+            let app_clone = app.clone();
+            let clean_name = sanitize_backup_stem(
+                suggested_name
+                    .trim_end_matches(".spliter")
+                    .trim_end_matches(".json"),
+            );
+            let default_file = format!("{}.spliter", clean_name);
+            tauri::async_runtime::spawn_blocking(move || {
+                app_clone
+                    .dialog()
+                    .file()
+                    .set_file_name(default_file)
+                    .add_filter("SPLITER Project", &["spliter"])
+                    .blocking_save_file()
+                    .and_then(|fp| fp.into_path().ok())
+            })
+            .await
+            .map_err(|e| format!("Save dialog error: {}", e))?
+        }
+    };
+
+    let Some(final_path) = target_path else {
+        return Ok(SaveFileResult {
+            cancelled: true,
+            path: None,
+        });
+    };
+
+    let data_dir = resolve_app_data_dir(&app);
+    let backup_dir = data_dir.join("backups");
+    let stem = final_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("show");
+    rotate_project_backup(&backup_dir, stem, &final_path);
+    write_file_atomically(&final_path, contents.as_bytes())?;
+
+    Ok(SaveFileResult {
+        cancelled: false,
+        path: Some(final_path.to_string_lossy().to_string()),
+    })
+}
+
+#[tauri::command]
+async fn open_project_file(
+    app: AppHandle,
+    path: Option<String>,
+) -> Result<OpenFileResult, String> {
+    let target_path: Option<PathBuf> = match path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(existing) => Some(PathBuf::from(existing)),
+        None => {
+            use tauri_plugin_dialog::DialogExt;
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                app_clone
+                    .dialog()
+                    .file()
+                    .add_filter("SPLITER Project", &["spliter", "json"])
+                    .blocking_pick_file()
+                    .and_then(|fp| fp.into_path().ok())
+            })
+            .await
+            .map_err(|e| format!("Open dialog error: {}", e))?
+        }
+    };
+
+    let Some(selected) = target_path else {
+        return Ok(OpenFileResult {
+            cancelled: true,
+            path: None,
+            contents: None,
+        });
+    };
+
+    let meta = std::fs::metadata(&selected)
+        .map_err(|e| format!("Unable to read project file metadata: {}", e))?;
+    if meta.len() > MAX_PROJECT_FILE_BYTES {
+        return Err("Selected project file exceeds 10 MB limit".to_string());
+    }
+    let contents = std::fs::read_to_string(&selected)
+        .map_err(|e| format!("Unable to read project file: {}", e))?;
+
+    Ok(OpenFileResult {
+        cancelled: false,
+        path: Some(selected.to_string_lossy().to_string()),
+        contents: Some(contents),
+    })
+}
+
+fn read_recent_air_log_lines(log_dir: &Path, max_lines: usize) -> Vec<String> {
+    let Ok(read_dir) = std::fs::read_dir(log_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(String, PathBuf)> = read_dir
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            if name.starts_with("airlog-") && name.ends_with(".jsonl") {
+                Some((name, e.path()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    let Some((_, latest)) = files.first() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(latest) else {
+        return Vec::new();
+    };
+    let lines: Vec<String> = text
+        .lines()
+        .rev()
+        .take(max_lines)
+        .map(|s| s.to_string())
+        .collect();
+    lines.into_iter().rev().collect()
+}
+
+#[tauri::command]
+async fn export_diagnostics_bundle(
+    app: AppHandle,
+    state: State<'_, BridgeProcessState>,
+    extra_json: Option<String>,
+) -> Result<SaveFileResult, String> {
+    let mut status = current_bridge_status(&state);
+    // Redact raw bridge token from exported diagnostics bundles
+    if !status.bridge_token.is_empty() {
+        status.bridge_token = "***REDACTED***".to_string();
+    }
+    let log_dir = state
+        .air_log_dir
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| resolve_app_data_dir(&app).join("logs"));
+    let recent_logs = read_recent_air_log_lines(&log_dir, 200);
+    let extra_value = extra_json
+        .filter(|s| s.len() <= MAX_DIAGNOSTICS_EXTRA_BYTES)
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or(serde_json::Value::Null);
+
+    let bundle = serde_json::json!({
+        "app": APP_NAME,
+        "version": env!("CARGO_PKG_VERSION"),
+        "exportedAt": SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        "bridgeStatus": status,
+        "recentAirLog": recent_logs,
+        "clientState": extra_value,
+    });
+    let serialized = serde_json::to_string_pretty(&bundle)
+        .map_err(|e| format!("Failed serializing diagnostics bundle: {}", e))?;
+
+    use tauri_plugin_dialog::DialogExt;
+    let app_clone = app.clone();
+    let target_path = tauri::async_runtime::spawn_blocking(move || {
+        app_clone
+            .dialog()
+            .file()
+            .set_file_name("spliter-diagnostics.json")
+            .add_filter("Diagnostics JSON", &["json"])
+            .blocking_save_file()
+            .and_then(|fp| fp.into_path().ok())
+    })
+    .await
+    .map_err(|e| format!("Save dialog error: {}", e))?;
+
+    let Some(final_path) = target_path else {
+        return Ok(SaveFileResult {
+            cancelled: true,
+            path: None,
+        });
+    };
+
+    write_file_atomically(&final_path, serialized.as_bytes())?;
+    Ok(SaveFileResult {
+        cancelled: false,
+        path: Some(final_path.to_string_lossy().to_string()),
+    })
+}
+
 #[tauri::command]
 fn close_main_window(app: AppHandle) -> Result<(), String> {
+    if let Some(state) = app.try_state::<BridgeProcessState>() {
+        state.shutting_down.store(true, Ordering::SeqCst);
+        stop_bridge_child(&state);
+    }
     if let Some(window) = app.get_webview_window("main") {
         if window.destroy().is_ok() {
             return Ok(());
@@ -701,9 +1332,118 @@ fn close_main_window(app: AppHandle) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(StagedUpdateState(Mutex::new(None)))
         .manage(UpdateCancelState(Arc::new(AtomicBool::new(false))))
+        .manage(BridgeProcessState {
+            config: Mutex::new(BridgeConfig::default()),
+            child: Mutex::new(None),
+            restart_count: Mutex::new(0),
+            last_error: Mutex::new(None),
+            air_log_dir: Mutex::new(PathBuf::new()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+        })
+        .setup(|app| {
+            let data_dir = resolve_app_data_dir(app.handle());
+            let log_dir = data_dir.join("logs");
+            let _ = std::fs::create_dir_all(&log_dir);
+            let cfg = load_or_create_bridge_config(&data_dir);
+            let auto_start = cfg.auto_start;
+            let state = app.state::<BridgeProcessState>();
+            if let Ok(mut g) = state.config.lock() {
+                *g = cfg;
+            }
+            if let Ok(mut g) = state.air_log_dir.lock() {
+                *g = log_dir;
+            }
+            if auto_start {
+                let _ = spawn_bridge_child(app.handle(), &state);
+            }
+            let shutdown_flag = Arc::clone(&state.shutting_down);
+            let watchdog_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut consecutive_failures: u32 = 0;
+                let mut healthy_since = Instant::now();
+                loop {
+                    for _ in 0..3 {
+                        if shutdown_flag.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                    if shutdown_flag.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let Some(state) = watchdog_handle.try_state::<BridgeProcessState>() else {
+                        return;
+                    };
+                    let auto_start = state
+                        .config
+                        .lock()
+                        .map(|g| g.auto_start)
+                        .unwrap_or(false);
+                    if !auto_start {
+                        continue;
+                    }
+                    let needs_restart = state
+                        .child
+                        .lock()
+                        .map(|mut guard| {
+                            if let Some(child) = guard.as_mut() {
+                                match child.try_wait() {
+                                    Ok(None) => false,
+                                    Ok(Some(status)) => {
+                                        *guard = None;
+                                        if let Ok(mut err_g) = state.last_error.lock() {
+                                            *err_g = Some(format!(
+                                                "Bridge exited unexpectedly ({}), restarting",
+                                                status
+                                            ));
+                                        }
+                                        true
+                                    }
+                                    Err(_) => {
+                                        *guard = None;
+                                        true
+                                    }
+                                }
+                            } else {
+                                true
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !needs_restart {
+                        if healthy_since.elapsed() >= Duration::from_secs(30) {
+                            consecutive_failures = 0;
+                        }
+                        continue;
+                    }
+                    let delay = compute_watchdog_backoff_secs(consecutive_failures);
+                    for _ in 0..delay {
+                        if shutdown_flag.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                    if shutdown_flag.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if let Ok(mut count_g) = state.restart_count.lock() {
+                        *count_g = count_g.saturating_add(1);
+                    }
+                    match spawn_bridge_child(&watchdog_handle, &state) {
+                        Ok(_) => {
+                            healthy_since = Instant::now();
+                            consecutive_failures = consecutive_failures.saturating_add(1);
+                        }
+                        Err(_) => {
+                            consecutive_failures = consecutive_failures.saturating_add(1);
+                        }
+                    }
+                }
+            });
+            Ok(())
+        })
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -719,10 +1459,26 @@ pub fn run() {
             cancel_update_download,
             install_update,
             apply_staged_update_and_relaunch,
+            get_bridge_status,
+            restart_bridge,
+            get_bridge_config,
+            save_bridge_config,
+            save_project_file,
+            open_project_file,
+            export_diagnostics_bundle,
             close_main_window
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running SPLITER Broadcast Studio");
+        .build(tauri::generate_context!())
+        .expect("error while building SPLITER Broadcast Studio");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<BridgeProcessState>() {
+                state.shutting_down.store(true, Ordering::SeqCst);
+                stop_bridge_child(&state);
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -798,5 +1554,70 @@ mod tests {
         overflow[1] = b'Z';
         overflow[60..64].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(!is_valid_windows_pe_header(&overflow));
+    }
+
+    #[test]
+    fn validate_bridge_config_checks_ports_and_channels() {
+        let ok = BridgeConfig::default();
+        assert!(validate_bridge_config(&ok).is_ok());
+
+        let mut bad_port = ok.clone();
+        bad_port.bridge_port = 80;
+        assert!(validate_bridge_config(&bad_port).is_err());
+
+        let mut bad_channel = ok.clone();
+        bad_channel.caspar_channel = 0;
+        assert!(validate_bridge_config(&bad_channel).is_err());
+
+        bad_channel.caspar_channel = 17;
+        assert!(validate_bridge_config(&bad_channel).is_err());
+
+        let mut bad_host = ok;
+        bad_host.bridge_host = "bad host".to_string();
+        assert!(validate_bridge_config(&bad_host).is_err());
+    }
+
+    #[test]
+    fn sanitize_backup_stem_strips_invalid_chars() {
+        assert_eq!(sanitize_backup_stem("Evening News / 2027"), "Evening_News___2027");
+        assert_eq!(sanitize_backup_stem("../secret"), "secret");
+        assert_eq!(sanitize_backup_stem("///"), "show");
+    }
+
+    #[test]
+    fn atomic_write_and_backup_rotation_keeps_limit() {
+        let root = std::env::temp_dir().join(format!("spliter-test-{}", Uuid::new_v4().simple()));
+        let backup_dir = root.join("backups");
+        let file_path = root.join("demo.spliter");
+        std::fs::create_dir_all(&backup_dir).expect("create temp dirs");
+
+        write_file_atomically(&file_path, br#"{"format":"spliter-studio-project","v":1}"#)
+            .expect("atomic write");
+        assert!(file_path.exists());
+
+        for idx in 0..(MAX_PROJECT_BACKUPS + 4) {
+            let seeded = backup_dir.join(format!("demo-{:04}.spliter.bak", idx));
+            std::fs::write(&seeded, b"{}").expect("seed backup");
+        }
+        rotate_project_backup(&backup_dir, "demo", &file_path);
+
+        let count = std::fs::read_dir(&backup_dir)
+            .expect("read backup dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".spliter.bak"))
+            .count();
+        assert!(count <= MAX_PROJECT_BACKUPS);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn watchdog_backoff_is_bounded() {
+        assert_eq!(compute_watchdog_backoff_secs(0), 1);
+        assert_eq!(compute_watchdog_backoff_secs(1), 2);
+        assert_eq!(compute_watchdog_backoff_secs(2), 4);
+        assert_eq!(compute_watchdog_backoff_secs(3), 8);
+        assert_eq!(compute_watchdog_backoff_secs(4), 15);
+        assert_eq!(compute_watchdog_backoff_secs(50), 15);
     }
 }

@@ -8,6 +8,23 @@ export interface CuratedReleaseNoteEntry {
 
 export const APP_RELEASE_NOTES: CuratedReleaseNoteEntry[] = [
   {
+    version: '1.1.0',
+    ar: [
+      'إزالة متطلبات توقيع ويندوز لإطلاق نسخة سطح مكتب شخصية (.exe) مباشرة من GitHub Releases',
+      'مركز بث Proxy مرئي معزول (MJPEG + /proxy WebSocket) مع اكتشاف تجمّد الإطار',
+      'مراقب Watchdog تلقائي للجسر داخل Tauri v2 مع إعادة تشغيل متدرجة (Backoff)',
+      'محوّل أخبار MOS TCP آمن ومراجعة بشرية داخل قائمة الفقرات مع عامل NDI Tally مرافق',
+      'اختبار أداء واستعادة حي: زمن استجابة TAKE (p99=25ms) واستعادة CasparCG خلال ~1 ثانية',
+    ],
+    en: [
+      'Direct unsigned Windows desktop (.exe) release pipeline via GitHub Actions',
+      'Isolated Proxy Video Hub (MJPEG + /proxy WebSocket) with stale-frame detection',
+      'Tauri v2 managed bridge crash Watchdog with bounded exponential backoff',
+      'Zero-dependency XXE-safe MOS TCP newsroom adapter with in-deck review and NDI Tally worker',
+      'Verified live soak benchmark: p99 TAKE latency 25ms and ~1s CasparCG state reconciliation',
+    ],
+  },
+  {
     version: '1.0.0',
     ar: [
       'واجهة ترحيبية متحركة مع ملخص الجلسة والانتقال المباشر لأدوات الاستوديو',

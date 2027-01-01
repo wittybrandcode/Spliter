@@ -1,15 +1,43 @@
-import { useState } from 'react';
+import type React from 'react';
+import { useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   ChevronLeft,
+  Download,
   ListOrdered,
   Play,
   Plus,
+  Radio,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { useStudioStore } from '../store/useStudioStore';
 import { getNextRundownIndex } from '../utils/broadcastHelpers';
+import { exportRundownCsv, parseRundownImport } from '../domain/rundownImport';
+
+interface MosPendingPacket {
+  id: string;
+  roId: string;
+  roSlug: string;
+  action: 'create' | 'replace' | 'story' | 'delete';
+  stories: Array<{ id: string; title: string; note?: string }>;
+}
+
+function toBridgeHttpBase(rawWsUrl: string): string | null {
+  try {
+    const parsed = new URL(rawWsUrl.trim());
+    if (parsed.protocol === 'ws:') parsed.protocol = 'http:';
+    else if (parsed.protocol === 'wss:') parsed.protocol = 'https:';
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    parsed.pathname = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString().replace(/\/$/, '');
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Compact sequential Show Rundown / Cue List deck.
@@ -22,14 +50,20 @@ export function RundownDeck() {
     activeRundownIndex,
     presets,
     addRundownItem,
+    importRundownCues,
     removeRundownItem,
     moveRundownItem,
     loadRundownItem,
     loadNextRundownItem,
+    output,
   } = useStudioStore();
 
   const [titleDraft, setTitleDraft] = useState('');
   const [selectedPresetId, setSelectedPresetId] = useState<string>('');
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [mosPending, setMosPending] = useState<MosPendingPacket[]>([]);
+  const [mosLoading, setMosLoading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const nextIdx = getNextRundownIndex(activeRundownIndex, rundown.length, false);
   const canAdvance =
@@ -42,6 +76,106 @@ export function RundownDeck() {
     addRundownItem(clean, selectedPresetId || null);
     setTitleDraft('');
     setSelectedPresetId('');
+  };
+
+  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1_048_576) {
+      setImportNotice('حجم الملف يتجاوز 1MB.');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const parsed = parseRundownImport(String(reader.result ?? ''), file.name);
+      if ('error' in parsed) {
+        setImportNotice(parsed.error);
+        return;
+      }
+      const count = importRundownCues(parsed.items);
+      const warnSuffix = parsed.warnings.length > 0 ? ` (${parsed.warnings[0]})` : '';
+      setImportNotice(`تم استيراد ${count} فقرة (${parsed.format.toUpperCase()})${warnSuffix}`);
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
+  const handleExportCsv = () => {
+    if (rundown.length === 0) return;
+    const csv = exportRundownCsv(rundown);
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'spliter-rundown.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    setImportNotice(`تم تصدير ${rundown.length} فقرة إلى ملف CSV.`);
+  };
+
+  const handleFetchMos = async () => {
+    const base = toBridgeHttpBase(output.bridgeUrl || '');
+    if (!base) {
+      setImportNotice('اضبط عنوان الجسر (Bridge) أولاً لجلب فقرات MOS.');
+      return;
+    }
+    setMosLoading(true);
+    try {
+      const headers: Record<string, string> = {};
+      if (output.bridgeToken?.trim()) {
+        headers.Authorization = `Bearer ${output.bridgeToken.trim()}`;
+      }
+      const res = await fetch(`${base}/api/v1/mos/pending`, { headers });
+      if (!res.ok) {
+        setImportNotice(`تعذّر جلب MOS (HTTP ${res.status}).`);
+        return;
+      }
+      const data = (await res.json()) as {
+        status?: { listening?: boolean };
+        pending?: MosPendingPacket[];
+      };
+      const items = Array.isArray(data.pending) ? data.pending : [];
+      setMosPending(items);
+      if (items.length === 0) {
+        setImportNotice(
+          data.status?.listening
+            ? 'MOS متصل ولا توجد نشرات بانتظار المراجعة.'
+            : 'MOS غير مفعّل (شغّل الجسر مع MOS_ENABLED=1).',
+        );
+      }
+    } catch {
+      setImportNotice('تعذّر الاتصال بالجسر لجلب فقرات MOS.');
+    } finally {
+      setMosLoading(false);
+    }
+  };
+
+  const handleDismissMos = async (packetId: string) => {
+    const base = toBridgeHttpBase(output.bridgeUrl || '');
+    if (base) {
+      const headers: Record<string, string> = {};
+      if (output.bridgeToken?.trim()) {
+        headers.Authorization = `Bearer ${output.bridgeToken.trim()}`;
+      }
+      await fetch(`${base}/api/v1/mos/pending/${encodeURIComponent(packetId)}/dismiss`, {
+        method: 'POST',
+        headers,
+      }).catch(() => {});
+    }
+    setMosPending((prev) => prev.filter((p) => p.id !== packetId));
+  };
+
+  const handleApproveMos = async (packet: MosPendingPacket) => {
+    const cues = packet.stories.map((s) => ({ title: s.title }));
+    if (cues.length === 0) {
+      setImportNotice('لا تحتوي رسالة MOS على فقرات للاستيراد.');
+      await handleDismissMos(packet.id);
+      return;
+    }
+    const added = importRundownCues(cues);
+    setImportNotice(`تم اعتماد ${added} فقرة من نشرة MOS (${packet.roSlug}).`);
+    await handleDismissMos(packet.id);
   };
 
   return (
@@ -100,6 +234,96 @@ export function RundownDeck() {
             <ChevronLeft size={12} />
           </button>
         </div>
+
+        {/* CSV / JSON NRCS Import, Export & MOS Review */}
+        <div className="grid grid-cols-3 gap-1 pt-0.5">
+          <button
+            type="button"
+            data-testid="rundown-import-btn"
+            onClick={() => fileInputRef.current?.click()}
+            className="h-7 tc-key-off text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Upload size={11} />
+            <span>
+              استيراد <span dir="ltr" className="inline-block font-mono">CSV</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            data-testid="rundown-export-csv-btn"
+            disabled={rundown.length === 0}
+            onClick={handleExportCsv}
+            className="h-7 tc-key-off text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+          >
+            <Download size={11} />
+            <span>
+              تصدير <span dir="ltr" className="inline-block font-mono">CSV</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            data-testid="rundown-mos-btn"
+            disabled={mosLoading}
+            onClick={() => { void handleFetchMos(); }}
+            className="h-7 tc-key-off text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <Radio size={11} />
+            <span dir="ltr" className="inline-block font-mono">MOS</span>
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,.json,text/csv,application/json"
+            onChange={handleImportFile}
+            className="hidden"
+          />
+        </div>
+
+        {mosPending.length > 0 && (
+          <div className="space-y-1 pt-0.5" data-testid="mos-pending-list">
+            {mosPending.map((pkt) => (
+              <div
+                key={pkt.id}
+                className="p-1.5 bg-[#0e1b2d] flex items-center justify-between gap-1.5"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10px] font-bold text-[#bfdbfe] truncate">
+                    {pkt.roSlug}
+                  </div>
+                  <div className="text-[9px] text-[#94a3b8]">
+                    {pkt.stories.length} فقرات · {pkt.action.toUpperCase()}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => { void handleApproveMos(pkt); }}
+                    className="h-6 px-2 tc-key-green text-[9px] font-bold cursor-pointer"
+                  >
+                    اعتماد
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { void handleDismissMos(pkt.id); }}
+                    className="h-6 px-1.5 tc-key-off text-[9px] cursor-pointer"
+                  >
+                    تجاهل
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {importNotice && (
+          <div
+            role="status"
+            data-testid="rundown-import-notice"
+            className="px-2 py-1 bg-[#0a1628] text-[10px] text-[#bfdbfe] leading-snug"
+          >
+            {importNotice}
+          </div>
+        )}
       </div>
 
       {/* Empty state */}

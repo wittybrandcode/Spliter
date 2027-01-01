@@ -234,6 +234,14 @@ export function buildBridgePayload(snapshot: SceneSnapshot, output: OutputSettin
       ndiOutput: output.outputNdiName,
       ndiAlphaMode: output.ndiAlphaMode ?? 'off',
       embedAudio: output.embedAudio !== false,
+      ...(output.voiceDuckEnabled ? { voiceDuckEnabled: true } : {}),
+      ...(typeof output.voiceDuckLevel === 'number'
+        ? { voiceDuckLevel: output.voiceDuckLevel }
+        : {}),
+      ...(typeof snapshot.nameplate.autoOutSeconds === 'number' &&
+      snapshot.nameplate.autoOutSeconds > 0
+        ? { autoOutSeconds: snapshot.nameplate.autoOutSeconds }
+        : {}),
     },
     layout: snapshot.layout,
     manualOrder: Boolean(snapshot.manualOrder),
@@ -292,6 +300,10 @@ export function buildBridgePayload(snapshot: SceneSnapshot, output: OutputSettin
         fill: c.norm,
         fillWithFlip: computeFillRect(c.norm, flipH),
         audioMode: slot.audioMode,
+        ...(slot.audioRouting ? { audioRouting: slot.audioRouting } : {}),
+        ...(typeof slot.audioSafetyCeiling === 'number'
+          ? { audioSafetyCeiling: slot.audioSafetyCeiling }
+          : {}),
         volume: effectiveAudioVolume(output, c.audioVolume),
         displayMode: slotMode,
         showLowerThird: allowIdentity && slot.showLowerThird && snapshot.nameplate.showAll,

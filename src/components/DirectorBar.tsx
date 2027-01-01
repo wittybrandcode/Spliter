@@ -16,6 +16,7 @@ import {
   Scissors,
   Send,
   Shield,
+  ShieldAlert,
   Type,
   Undo2,
   Unlock,
@@ -78,6 +79,10 @@ export function DirectorBar() {
     loadNextRundownItem,
     setActiveTab,
     setSelectedSlotId,
+    onAirLocked,
+    toggleOnAirLocked,
+    lastLockWarning,
+    clearLockWarning,
   } = useStudioStore();
   const [guardrailWarnings, setGuardrailWarnings] = useState<PreTakeWarning[] | null>(null);
   const canUndo = past.length > 0;
@@ -362,8 +367,52 @@ export function DirectorBar() {
             {autoHero.locked ? <Lock size={18} strokeWidth={2.2} /> : <Unlock size={18} strokeWidth={2.2} />}
           </button>
         )}
+
+        <button
+          type="button"
+          data-testid="director-on-air-lock"
+          onClick={toggleOnAirLocked}
+          aria-pressed={onAirLocked}
+          aria-label="On-Air Safe Lock"
+          title={
+            onAirLocked
+              ? 'قفل وضع الهواء مفعّل: يحظر الحذف وتعديل القناة/المقاس ومحو القنوات'
+              : 'تفعيل قفل وضع الهواء لحماية البث من التعديلات الخاطئة'
+          }
+          className={`w-9 h-9 flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+            onAirLocked ? 'tc-key-orange' : 'tc-key-off'
+          }`}
+        >
+          {onAirLocked ? (
+            <ShieldAlert size={18} strokeWidth={2.3} />
+          ) : (
+            <Shield size={18} strokeWidth={2.1} />
+          )}
+        </button>
       </div>
       </div>
+
+      {/* Inline On-Air Lock Blocked Action Notice */}
+      {lastLockWarning && (
+        <div
+          dir="rtl"
+          role="status"
+          data-testid="on-air-lock-notice"
+          className="px-2 py-1 bg-[#2b1704] border-t border-[#ea580c]/70 flex items-center justify-between gap-2 text-[11px] text-[#fed7aa]"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <ShieldAlert size={13} className="text-[#fb923c] shrink-0" />
+            <span className="truncate font-medium">{lastLockWarning}</span>
+          </div>
+          <button
+            type="button"
+            onClick={clearLockWarning}
+            className="h-6 px-2 bg-[#431407] hover:bg-[#7c2d12] text-[#ffedd5] text-[10px] font-bold cursor-pointer shrink-0"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
 
       {/* Inline Non-Blocking Pre-TAKE Guardrails Strip */}
       {guardrailWarnings && guardrailWarnings.length > 0 && (

@@ -126,16 +126,20 @@ jobs:
           releaseName: 'SPLITER ${{ needs.check-release.outputs.tag }}'
           releaseBody: |
             ### What's New
-            - Animated welcome experience with session summary and direct studio launchers
-            - Verified in-app self-update via GitHub Releases with SHA-256 and PE integrity checks
-            - Full CasparCG and multi-port NDI bridge parity including audio-only source layers
-            - Voice statement presets and per-slot on-air auto-out timers
+            - Managed auto-starting CasparCG/NDI bridge with crash watchdog and clean exit inside Windows .exe
+            - Real `.spliter` atomic project files with auto-backups (Ctrl+S / Ctrl+O) and On-Air Safe Lock
+            - Real CasparCG OSC audio metering (UDP 6250), mono-left/right routing, safety ceiling, and voice-statement ducking
+            - Automatic State Reconciliation on CasparCG reconnect, Main/Backup Failover, and server-authoritative Auto-Out
+            - Low-latency MJPEG proxy streaming, NDI Tally companion worker, MOS TCP rundown adapter, CSV/JSON import, and Pre-Show System Check
+            - Ready-to-import Bitfocus Companion / Stream Deck profile and daily rotating Air-Log diagnostics
 
             ### ما الجديد
-            - واجهة ترحيبية متحركة مع ملخص الجلسة والانتقال المباشر لأدوات الاستوديو
-            - نظام تحديثات ذاتية آمن من GitHub Releases مع التحقق من SHA-256 وتوقيع الملف
-            - توافق كامل مع CasparCG ومخارج NDI المتعددة مع تخطيط الطبقات والصوت المستقل
-            - قوالب التصريح الصوتي السريعة ومؤقت الإخفاء التلقائي لكل مصدر على الهواء
+            - تشغيل الجسر المدمج تلقائياً داخل نسخة ويندوز `.exe` مع مراقبة الأعطال وإعادة التشغيل وإغلاق نظيف
+            - حفظ وفتح ملفات مشاريع `.spliter` حقيقية (كتابة ذرّية ونسخ احتياطي تلقائي) مع قفل وضع الهواء `On-Air Lock`
+            - استقبال صوت **CasparCG OSC** حقيقي (`UDP 6250`) وتوجيه `Stereo / Left / Right` وحد أقصى للصوت وتخفيف الخلفية للتصريح الصوتي
+            - استعادة الطبقات تلقائياً عند إعادة الاتصال (`State Reconciliation`) ودعم خادم احتياطي `Main/Backup Failover` ومؤقت `Auto-Out` من طرف الجسر
+            - بث معاينة `MJPEG Proxy` منخفض التأخير، وعامل `NDI Tally`، ومحوّل أخبار `MOS TCP`، واستيراد/تصدير `CSV/JSON`، وفحص ما قبل البث
+            - ملف تعريف جاهز لـ **Bitfocus Companion / Stream Deck** وسجل تشغيل يومي `Air-Log`
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: false

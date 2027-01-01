@@ -13,7 +13,9 @@ import { SourcesColumn } from './components/SourcesColumn';
 import { ResizeHandle } from './components/ResizeHandle';
 import { LayoutBuilderModal } from './components/LayoutBuilderModal';
 import { LowerThirdStudioModal } from './components/LowerThirdStudioModal';
+import { PreShowCheckModal } from './components/PreShowCheckModal';
 import { LayoutBuilderIcon, LowerThirdStudioIcon } from './components/StudioIcons';
+import { formatStudioClock } from './utils/studioClock';
 import { StudioPanel } from './panels/StudioPanel';
 import { LayoutsPanel } from './panels/LayoutsPanel';
 import { NamesPanel } from './panels/NamesPanel';
@@ -46,6 +48,16 @@ import {
   readShowWelcomeOnStartup,
   shouldAutoBypassWelcome,
 } from './domain/welcomeScreenModel';
+import {
+  type RecentProjectEntry,
+  readRecentProjects,
+  suggestProjectFilename,
+} from './domain/projectFile';
+import {
+  type BridgeRuntimeStatus,
+  getStudioPlatformBridge,
+  isTauriDesktopRuntime,
+} from './services/platformBridge';
 import { getStageDimensions } from './utils/layoutEngine';
 import { NameplateDisplayMode, NavTab } from './types';
 
@@ -497,6 +509,16 @@ export default function App() {
 function StudioWorkspace() {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [ltStudioOpen, setLtStudioOpen] = useState(false);
+  const [preShowOpen, setPreShowOpen] = useState(false);
+  const [showStudioClock, setShowStudioClock] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('spliter-show-studio-clock') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [clockText, setClockText] = useState<string>(() => formatStudioClock(new Date(), '24h', false));
   const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     if (shouldAutoBypassWelcome(window.location.search)) return false;
@@ -530,7 +552,20 @@ function StudioWorkspace() {
     toggleAutoHeroLock,
     rundown,
     output,
+    projectName,
+    exportProjectJson,
+    importProjectJson,
+    updateOutput,
+    connectBridge,
+    onAirLocked,
+    bridgeStatus,
   } = useStudioStore();
+  const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>(() =>
+    readRecentProjects(),
+  );
+  const [currentProjectPath, setCurrentProjectPath] = useState<string | null>(null);
+  const [projectActionNotice, setProjectActionNotice] = useState<string | null>(null);
+  const [managedBridgeStatus, setManagedBridgeStatus] = useState<BridgeRuntimeStatus | null>(null);
   const [modalOverlayOnly, setModalOverlayOnly] = useState(false);
   const [panelLayout, setPanelLayout] = useState<PanelLayoutState>(loadPanelLayout);
   const safeCloseConfig = useMemo(
@@ -575,6 +610,142 @@ function StudioWorkspace() {
     setWelcomeOpen(true);
   };
 
+  const showProjectNotice = (msg: string) => {
+    setProjectActionNotice(msg);
+  };
+
+  const handleSaveProject = async () => {
+    try {
+      const bridge = getStudioPlatformBridge();
+      const contents = exportProjectJson(projectName);
+      const res = await bridge.saveProjectFile({
+        suggestedName: suggestProjectFilename(projectName),
+        contents,
+        path: currentProjectPath,
+      });
+      if (res.cancelled) return;
+      if (res.path) setCurrentProjectPath(res.path);
+      setRecentProjects(readRecentProjects());
+      showProjectNotice(`تم حفظ المشروع بنجاح: ${res.path ?? projectName}`);
+    } catch (err) {
+      showProjectNotice(
+        `تعذّر حفظ المشروع: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleOpenProject = async (path?: string) => {
+    try {
+      const bridge = getStudioPlatformBridge();
+      const res = await bridge.openProjectFile(path);
+      if (res.cancelled || !res.contents) return;
+      const imported = importProjectJson(res.contents, res.path ?? undefined);
+      if (!imported.ok) {
+        showProjectNotice(imported.error ?? 'تعذّر قراءة ملف المشروع.');
+        return;
+      }
+      setCurrentProjectPath(res.path ?? null);
+      setRecentProjects(readRecentProjects());
+      setWelcomeOpen(false);
+      showProjectNotice(`تم فتح المشروع: ${imported.projectName ?? projectName}`);
+    } catch (err) {
+      showProjectNotice(
+        `تعذّر فتح المشروع: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const saveProjectRef = useRef(handleSaveProject);
+  const openProjectRef = useRef(handleOpenProject);
+  saveProjectRef.current = handleSaveProject;
+  openProjectRef.current = handleOpenProject;
+
+  const handleExportDiagnostics = async () => {
+    try {
+      const bridge = getStudioPlatformBridge();
+      const extraJson = JSON.stringify({
+        projectName,
+        onAirLocked,
+        bridgeStatus,
+        activeSources: preview.slots.filter((s) => s.enabled).length,
+        totalSources: preview.slots.length,
+        outputResolution: `${stageDims.width}x${stageDims.height}`,
+        fps: output.fps,
+        casparChannel: output.casparChannel,
+      });
+      const res = await bridge.exportDiagnosticsBundle(extraJson);
+      if (res.cancelled) return;
+      showProjectNotice(`تم تصدير حزمة التشخيص: ${res.path ?? 'diagnostics.json'}`);
+    } catch (err) {
+      showProjectNotice(
+        `تعذّر تصدير التشخيص: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleRestartManagedBridge = async () => {
+    try {
+      const status = await getStudioPlatformBridge().restartBridge();
+      if (status) {
+        setManagedBridgeStatus(status);
+        if (status.running && status.bridgeUrl) {
+          updateOutput({
+            bridgeUrl: status.bridgeUrl,
+            bridgeToken: status.bridgeToken,
+            casparChannel: status.casparChannel,
+          });
+          connectBridge();
+        }
+        showProjectNotice(
+          status.running ? 'تمت إعادة تشغيل الجسر المدمج بنجاح.' : 'توقف الجسر المدمج.',
+        );
+      }
+    } catch (err) {
+      showProjectNotice(
+        `تعذّر إعادة تشغيل الجسر: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  // Auto-discover and connect the managed Tauri v2 bridge when running as Windows desktop .exe
+  useEffect(() => {
+    if (!isTauriDesktopRuntime()) return;
+    let cancelled = false;
+    const syncManagedBridge = async () => {
+      try {
+        const status = await getStudioPlatformBridge().getBridgeStatus();
+        if (cancelled || !status) return;
+        setManagedBridgeStatus(status);
+        if (status.running && status.bridgeUrl) {
+          const store = useStudioStore.getState();
+          if (
+            store.output.bridgeUrl !== status.bridgeUrl ||
+            store.output.bridgeToken !== status.bridgeToken
+          ) {
+            store.updateOutput({
+              bridgeUrl: status.bridgeUrl,
+              bridgeToken: status.bridgeToken,
+              casparChannel: status.casparChannel,
+            });
+          }
+          if (store.bridgeStatus === 'disconnected') {
+            window.setTimeout(() => {
+              if (!cancelled) useStudioStore.getState().connectBridge();
+            }, 350);
+          }
+        }
+      } catch {
+        // Ignore bridge discovery failures outside desktop runtime
+      }
+    };
+    void syncManagedBridge();
+    const timer = window.setInterval(() => void syncManagedBridge(), 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   const handleInstallUpdate = () => {
     void updater.installAvailableUpdate({
       beforeInstall: async () => {
@@ -597,6 +768,27 @@ function StudioWorkspace() {
       // Ignore quota errors
     }
   }, [panelLayout]);
+
+  useEffect(() => {
+    if (!showStudioClock) return;
+    setClockText(formatStudioClock(new Date(), '24h', false));
+    const timer = window.setInterval(() => {
+      setClockText(formatStudioClock(new Date(), '24h', false));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [showStudioClock]);
+
+  const toggleStudioClock = () => {
+    setShowStudioClock((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('spliter-show-studio-clock', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
 
   // Keep exact 1/2 · 1/4 · 1/4 locked on window resize, or clamp free widths to protect icon rows
   useEffect(() => {
@@ -694,6 +886,17 @@ function StudioWorkspace() {
 
       if (e.key === 'Escape' && cleanOutputModal) {
         setCleanOutputModal(false);
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveProjectRef.current();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        void openProjectRef.current();
         return;
       }
 
@@ -919,11 +1122,30 @@ function StudioWorkspace() {
               <SettingsPanel
                 onOpenUpdates={handleOpenUpdates}
                 onOpenWelcome={handleOpenWelcome}
+                onSaveProject={() => void handleSaveProject()}
+                onOpenProject={() => void handleOpenProject()}
+                onExportDiagnostics={() => void handleExportDiagnostics()}
+                onOpenPreShowCheck={() => setPreShowOpen(true)}
+                showStudioClock={showStudioClock}
+                onToggleStudioClock={toggleStudioClock}
+                projectActionNotice={projectActionNotice}
+                managedBridgeStatus={managedBridgeStatus}
+                onRestartManagedBridge={() => void handleRestartManagedBridge()}
               />
             )}
           </div>
         </aside>
       </div>
+
+      {showStudioClock && (
+        <div
+          dir="ltr"
+          data-testid="studio-clock-overlay"
+          className="fixed bottom-2 left-2 z-30 px-2 py-0.5 bg-[#090b0f]/90 border border-[#263042] text-[12px] font-mono font-bold tabular-nums text-[#e2e8f0] pointer-events-none select-none"
+        >
+          {clockText}
+        </div>
+      )}
 
       <LayoutBuilderModal
         open={builderOpen}
@@ -936,11 +1158,18 @@ function StudioWorkspace() {
         onClose={() => setLtStudioOpen(false)}
       />
 
+      <PreShowCheckModal
+        open={preShowOpen}
+        onClose={() => setPreShowOpen(false)}
+      />
+
       {welcomeOpen && (
         <WelcomeScreen
           session={welcomeSession}
           skipBoot={welcomeSkipBoot}
           updateAvailableVersion={updater.availableUpdate?.version ?? null}
+          recentProjects={recentProjects}
+          onOpenProject={(path) => void handleOpenProject(path)}
           onEnterStudio={(tab) => {
             if (tab) setActiveTab(tab);
             setWelcomeOpen(false);
