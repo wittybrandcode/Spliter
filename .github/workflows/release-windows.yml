@@ -114,6 +114,19 @@ jobs:
       - name: Build bundled CasparCG/NDI bridge server
         run: npm run build:desktop-server
 
+      - name: Stage standalone node.exe for zero-prerequisite Windows installer
+        shell: pwsh
+        run: |
+          $nodeSrc = (Get-Command node -ErrorAction Stop).Source
+          $runtimeDir = "src-tauri/runtime"
+          New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
+          $nodeDest = Join-Path $runtimeDir "node.exe"
+          Copy-Item -Path $nodeSrc -Destination $nodeDest -Force
+          if (-not (Test-Path $nodeDest)) { throw "Failed to stage node.exe at $nodeDest" }
+          $sizeMb = [math]::Round((Get-Item $nodeDest).Length / 1MB, 1)
+          $hash = (Get-FileHash $nodeDest -Algorithm SHA256).Hash
+          Write-Host "Staged standalone node.exe ($sizeMb MB, SHA256=$hash) from $nodeSrc"
+
       - name: Run Rust updater & security unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
@@ -126,21 +139,21 @@ jobs:
           releaseName: 'SPLITER ${{ needs.check-release.outputs.tag }}'
           releaseBody: |
             ### What's New
-            - Managed auto-starting CasparCG/NDI bridge with crash watchdog and clean exit inside Windows .exe
-            - Real `.spliter` atomic project files with auto-backups (Ctrl+S / Ctrl+O) and On-Air Safe Lock
-            - Real CasparCG OSC audio metering (UDP 6250), mono-left/right routing, safety ceiling, and voice-statement ducking
-            - Automatic State Reconciliation on CasparCG reconnect, Main/Backup Failover, and server-authoritative Auto-Out
-            - Low-latency MJPEG proxy streaming, NDI Tally companion worker, MOS TCP rundown adapter, CSV/JSON import, and Pre-Show System Check
-            - Ready-to-import Bitfocus Companion / Stream Deck profile and daily rotating Air-Log diagnostics
+            - **Zero-prerequisite Windows installer:** standalone `node.exe` is now bundled inside `SPLITER.exe` so the bridge starts automatically on clean Windows PCs with no separate Node.js install
+            - **First-Run CasparCG Setup Wizard:** guided connection setup (Host, AMCP Port, Channel), live `/health` test, and one-click copy/download of `casparcg.multi-ndi.xml`
+            - Managed auto-starting CasparCG/NDI bridge with crash watchdog and clean exit inside Windows `.exe`
+            - Real `.spliter` atomic project files with auto-backups (`Ctrl+S` / `Ctrl+O`) and On-Air Safe Lock
+            - Real CasparCG OSC audio metering (`UDP 6250`), mono-left/right routing, safety ceiling, and voice-statement ducking
+            - Automatic State Reconciliation, Main/Backup Failover, server-authoritative Auto-Out, MJPEG proxy, NDI Tally worker, MOS TCP adapter, and Pre-Show System Check
 
             ### ما الجديد
-            - تشغيل الجسر المدمج تلقائياً داخل نسخة ويندوز `.exe` مع مراقبة الأعطال وإعادة التشغيل وإغلاق نظيف
-            - حفظ وفتح ملفات مشاريع `.spliter` حقيقية (كتابة ذرّية ونسخ احتياطي تلقائي) مع قفل وضع الهواء `On-Air Lock`
-            - استقبال صوت **CasparCG OSC** حقيقي (`UDP 6250`) وتوجيه `Stereo / Left / Right` وحد أقصى للصوت وتخفيف الخلفية للتصريح الصوتي
-            - استعادة الطبقات تلقائياً عند إعادة الاتصال (`State Reconciliation`) ودعم خادم احتياطي `Main/Backup Failover` ومؤقت `Auto-Out` من طرف الجسر
-            - بث معاينة `MJPEG Proxy` منخفض التأخير، وعامل `NDI Tally`، ومحوّل أخبار `MOS TCP`، واستيراد/تصدير `CSV/JSON`، وفحص ما قبل البث
-            - ملف تعريف جاهز لـ **Bitfocus Companion / Stream Deck** وسجل تشغيل يومي `Air-Log`
+            - **تثبيت وتشغيل مباشر بدون متطلبات مسبقة:** تم تضمين **`node.exe` مستقل** داخل مثبّت ويندوز `SPLITER.exe` ليعمل الجسر تلقائياً على أي جهاز ويندوز نظيف دون الحاجة لتثبيت Node.js
+            - **معالج إعداد CasparCG لأول تشغيل:** إعداد Host والمنفذ والقناة، اختبار اتصال مباشر، ونسخ أو تحميل ملف `casparcg.multi-ndi.xml` بضغطة واحدة
+            - تشغيل الجسر المدمج تلقائياً مع مراقب الأعطال `Watchdog` وإغلاق نظيف عند الخروج
+            - حفظ وفتح ملفات مشاريع `.spliter` حقيقية مع نسخ احتياطي تلقائي وقفل وضع الهواء `On-Air Lock`
+            - استقبال صوت **CasparCG OSC** حقيقي (`UDP 6250`) وتوجيه `Stereo / Left / Right` وتخفيف الخلفية للتصريح الصوتي
+            - استعادة الطبقات تلقائياً (`State Reconciliation`)، خادم احتياطي `Failover`، بث `MJPEG Proxy`، عامل `NDI Tally`، محوّل `MOS TCP`، وفحص ما قبل البث
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: false
-          args: --bundles nsis
+          args: --bundles nsis --config src-tauri/tauri.windows.conf.json

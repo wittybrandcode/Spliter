@@ -47,6 +47,7 @@ export interface BridgeRuntimeStatus {
   restartCount: number;
   lastError: string | null;
   airLogDir: string;
+  nodeRuntime?: 'bundled' | 'system';
 }
 
 export interface SaveFileResult {

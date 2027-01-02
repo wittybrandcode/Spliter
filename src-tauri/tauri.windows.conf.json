@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": [
+      "../dist-server/bridge.cjs",
+      "../bridge/casparcg.multi-ndi.xml",
+      "runtime/node.exe"
+    ]
+  }
+}

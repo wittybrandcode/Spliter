@@ -1,6 +1,6 @@
 [package]
 name = "spliter-studio"
-version = "1.1.0"
+version = "1.2.0"
 description = "SPLITER Broadcast Studio — Stage Layout, Lower-Thirds, CasparCG & Multi-Port NDI Controller"
 authors = ["wittybrandcode"]
 edition = "2021"

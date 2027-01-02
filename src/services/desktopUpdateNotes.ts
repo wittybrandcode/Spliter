@@ -8,6 +8,21 @@ export interface CuratedReleaseNoteEntry {
 
 export const APP_RELEASE_NOTES: CuratedReleaseNoteEntry[] = [
   {
+    version: '1.2.0',
+    ar: [
+      'تضمين node.exe مستقل داخل مثبّت ويندوز SPLITER.exe للتشغيل المباشر بدون أي متطلبات مسبقة',
+      'معالج إعداد CasparCG لأول تشغيل مع اختبار اتصال مباشر وتحميل ملف casparcg.config بنقرة واحدة',
+      'تفعيل استقبال OSC تلقائياً عند تشغيل الجسر المدمج وعرض نوع بيئة التشغيل داخل الإعدادات',
+      'دليل تشغيل فوري عربي لويندوز يوضح المنافذ وخطوات الإعداد الأولى',
+    ],
+    en: [
+      'Bundled standalone node.exe inside the Windows installer for zero-prerequisite startup',
+      'First-Run CasparCG Setup Wizard with live /health test and one-click casparcg.config download',
+      'Automatic OSC telemetry defaults in the managed bridge plus runtime status indicator',
+      'Concise Windows quickstart guide covering firewall ports and multi-NDI setup',
+    ],
+  },
+  {
     version: '1.1.0',
     ar: [
       'إزالة متطلبات توقيع ويندوز لإطلاق نسخة سطح مكتب شخصية (.exe) مباشرة من GitHub Releases',

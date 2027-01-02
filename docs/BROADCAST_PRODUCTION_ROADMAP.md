@@ -1,8 +1,8 @@
 # خارطة طريق تحويل SPLITER إلى نظام برودكاست إنتاجي متكامل (Production Roadmap)
 
-> **الإصدار الحالي:** `v1.1.0`  
+> **الإصدار الحالي:** `v1.2.0`  
 > **المستودع:** `wittybrandcode/Spliter`  
-> **آخر تحديث:** `2027-01-01`  
+> **آخر تحديث:** `2027-01-02`  
 > **الهدف:** نقل **سبليتر (SPLITER)** من نواة تحكم متقدمة ومُجربة برمجياً إلى **نظام إخراج بث حي موثوق 24/7** داخل غرف الأخبار والاستوديوهات التلفزيونية (CasparCG + Multi-Port NDI + Audio/OSC + Companion + Failover).
 
 ---
@@ -82,8 +82,8 @@
     - إنشاء أوامر Tauri: `get_bridge_status`, `restart_bridge`, `get_bridge_config`, `save_bridge_config`.
     - إغلاق نظيف لعملية الجسر عند خروج التطبيق (`close_main_window` / `RunEvent::Exit`).
     - حقن عنوان الجسر والـ Token تلقائياً في الواجهة دون كتابة يدوية.
-    - *تم أيضاً:* إضافة `Watchdog` تلقائي داخل `src-tauri/src/lib.rs` مع Backoff متدرج (`1s..15s`) ومؤشر إيقاف نظيف (`shutting_down`) واختبار وحدة `watchdog_backoff_is_bounded`.
-    - *متبقٍ للتحقق الميداني:* تشغيل الملف المثبّت على جهاز Windows فعلي والتحقق من عدم بقاء أي عملية عالقة في Task Manager.
+    - *تم أيضاً:* إضافة `Watchdog` تلقائي داخل `src-tauri/src/lib.rs` مع Backoff متدرج (`1s..15s`)، وتضمين **`node.exe` مستقل** داخل مثبّت ويندوز عبر `src-tauri/tauri.windows.conf.json` (صفر متطلبات مسبقة!)، ومعالج إعداد **CasparCG** لأول تشغيل (`FirstRunSetupModal.tsx`).
+    - *متبقٍ للتحقق الميداني:* تشغيل المثبّت `SPLITER_1.2.0_x64-setup.exe` من GitHub Releases على جهاز Windows فعلي والتحقق من عمله مع CasparCG.
 
 - [x] **1.2 نظام حفظ المشاريع بملفات حقيقية (`.spliter`)**
   - **الملفات:** `src/domain/projectFile.ts`, `src/domain/projectFile.test.ts`, `src/services/platformBridge.ts`, `src-tauri/src/lib.rs`, `src/components/WelcomeScreen.tsx`

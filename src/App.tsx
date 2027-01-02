@@ -14,6 +14,8 @@ import { ResizeHandle } from './components/ResizeHandle';
 import { LayoutBuilderModal } from './components/LayoutBuilderModal';
 import { LowerThirdStudioModal } from './components/LowerThirdStudioModal';
 import { PreShowCheckModal } from './components/PreShowCheckModal';
+import { FirstRunSetupModal } from './components/FirstRunSetupModal';
+import { readFirstRunDismissed, shouldAutoOpenFirstRunSetup } from './domain/firstRunSetup';
 import { LayoutBuilderIcon, LowerThirdStudioIcon } from './components/StudioIcons';
 import { formatStudioClock } from './utils/studioClock';
 import { StudioPanel } from './panels/StudioPanel';
@@ -510,6 +512,8 @@ function StudioWorkspace() {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [ltStudioOpen, setLtStudioOpen] = useState(false);
   const [preShowOpen, setPreShowOpen] = useState(false);
+  const [firstRunOpen, setFirstRunOpen] = useState(false);
+  const firstRunCheckedRef = useRef(false);
   const [showStudioClock, setShowStudioClock] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -559,6 +563,7 @@ function StudioWorkspace() {
     connectBridge,
     onAirLocked,
     bridgeStatus,
+    casparConnected,
   } = useStudioStore();
   const [recentProjects, setRecentProjects] = useState<RecentProjectEntry[]>(() =>
     readRecentProjects(),
@@ -745,6 +750,22 @@ function StudioWorkspace() {
       window.clearInterval(timer);
     };
   }, []);
+
+  // Auto-open First-Run CasparCG Setup once on unconfigured Windows desktop launches
+  useEffect(() => {
+    if (firstRunCheckedRef.current) return;
+    if (
+      shouldAutoOpenFirstRunSetup({
+        isDesktop: isTauriDesktopRuntime(),
+        dismissed: readFirstRunDismissed(),
+        welcomeOpen,
+        casparConnected,
+      })
+    ) {
+      firstRunCheckedRef.current = true;
+      setFirstRunOpen(true);
+    }
+  }, [casparConnected, welcomeOpen]);
 
   const handleInstallUpdate = () => {
     void updater.installAvailableUpdate({
@@ -1126,6 +1147,7 @@ function StudioWorkspace() {
                 onOpenProject={() => void handleOpenProject()}
                 onExportDiagnostics={() => void handleExportDiagnostics()}
                 onOpenPreShowCheck={() => setPreShowOpen(true)}
+                onOpenFirstRunSetup={() => setFirstRunOpen(true)}
                 showStudioClock={showStudioClock}
                 onToggleStudioClock={toggleStudioClock}
                 projectActionNotice={projectActionNotice}
@@ -1161,6 +1183,13 @@ function StudioWorkspace() {
       <PreShowCheckModal
         open={preShowOpen}
         onClose={() => setPreShowOpen(false)}
+      />
+
+      <FirstRunSetupModal
+        open={firstRunOpen}
+        onClose={() => setFirstRunOpen(false)}
+        managedBridgeStatus={managedBridgeStatus}
+        onBridgeStatusUpdated={(status) => setManagedBridgeStatus(status)}
       />
 
       {welcomeOpen && (

@@ -19,6 +19,7 @@ import {
   Scissors,
   Shield,
   ShieldAlert,
+  Sparkles,
   Square,
   UserCheck,
   Waves,
@@ -73,6 +74,7 @@ interface SettingsPanelProps {
   onOpenProject?: () => void;
   onExportDiagnostics?: () => void;
   onOpenPreShowCheck?: () => void;
+  onOpenFirstRunSetup?: () => void;
   showStudioClock?: boolean;
   onToggleStudioClock?: () => void;
   projectActionNotice?: string | null;
@@ -87,6 +89,7 @@ export function SettingsPanel({
   onOpenProject,
   onExportDiagnostics,
   onOpenPreShowCheck,
+  onOpenFirstRunSetup,
   showStudioClock,
   onToggleStudioClock,
   projectActionNotice,
@@ -771,6 +774,18 @@ export function SettingsPanel({
           </button>
         )}
 
+        {onOpenFirstRunSetup && (
+          <button
+            type="button"
+            data-testid="settings-first-run-setup"
+            onClick={onOpenFirstRunSetup}
+            className="w-full h-9 px-3 tc-key-off text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Sparkles size={14} strokeWidth={2.2} className="text-[#38bdf8]" />
+            <span>معالج إعداد CasparCG وNDI</span>
+          </button>
+        )}
+
         {onToggleStudioClock && (
           <button
             type="button"
@@ -803,7 +818,10 @@ export function SettingsPanel({
             </div>
             <div className="text-[10px] font-mono text-[#7c8799] flex items-center justify-between gap-2" dir="ltr">
               <span className="truncate">{managedBridgeStatus.bridgeUrl}</span>
-              <span>CH {managedBridgeStatus.casparChannel}</span>
+              <span>
+                CH {managedBridgeStatus.casparChannel}
+                {managedBridgeStatus.nodeRuntime ? ` · ${managedBridgeStatus.nodeRuntime.toUpperCase()}` : ''}
+              </span>
             </div>
             {managedBridgeStatus.lastError && (
               <div className="text-[10px] text-[#fca5a5] leading-snug" dir="ltr">

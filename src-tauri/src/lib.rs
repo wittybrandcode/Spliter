@@ -74,6 +74,7 @@ struct BridgeRuntimeStatus {
     restart_count: u32,
     last_error: Option<String>,
     air_log_dir: String,
+    node_runtime: String,
 }
 
 struct BridgeProcessState {
@@ -82,6 +83,7 @@ struct BridgeProcessState {
     restart_count: Mutex<u32>,
     last_error: Mutex<Option<String>>,
     air_log_dir: Mutex<PathBuf>,
+    node_bundled: Mutex<bool>,
     shutting_down: Arc<AtomicBool>,
 }
 
@@ -126,24 +128,39 @@ fn resolve_app_data_dir(app: &AppHandle) -> PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir().join(format!("{}-Data", APP_NAME)))
 }
 
-fn resolve_bridge_script_path(app: &AppHandle) -> Option<PathBuf> {
+pub fn pick_existing_path(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|p| p.exists()).cloned()
+}
+
+fn resolve_node_executable(app: &AppHandle) -> (PathBuf, bool) {
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(res_dir) = app.path().resource_dir() {
-        let candidates = [
-            res_dir.join("bridge.cjs"),
-            res_dir.join("dist-server").join("bridge.cjs"),
-            res_dir.join("_up_").join("dist-server").join("bridge.cjs"),
-        ];
-        for c in candidates {
-            if c.exists() {
-                return Some(c);
-            }
-        }
+        candidates.push(res_dir.join("runtime").join("node.exe"));
+        candidates.push(res_dir.join("node.exe"));
+        candidates.push(
+            res_dir
+                .join("_up_")
+                .join("src-tauri")
+                .join("runtime")
+                .join("node.exe"),
+        );
     }
-    let local_dev = PathBuf::from("dist-server").join("bridge.cjs");
-    if local_dev.exists() {
-        return Some(local_dev);
+    candidates.push(PathBuf::from("src-tauri").join("runtime").join("node.exe"));
+    if let Some(found) = pick_existing_path(&candidates) {
+        return (found, true);
     }
-    None
+    (PathBuf::from("node"), false)
+}
+
+fn resolve_bridge_script_path(app: &AppHandle) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("bridge.cjs"));
+        candidates.push(res_dir.join("dist-server").join("bridge.cjs"));
+        candidates.push(res_dir.join("_up_").join("dist-server").join("bridge.cjs"));
+    }
+    candidates.push(PathBuf::from("dist-server").join("bridge.cjs"));
+    pick_existing_path(&candidates)
 }
 
 fn load_or_create_bridge_config(data_dir: &Path) -> BridgeConfig {
@@ -282,7 +299,12 @@ fn spawn_bridge_child(app: &AppHandle, state: &BridgeProcessState) -> Result<u32
         .unwrap_or_else(|_| std::env::temp_dir().join("SPLITER-Logs"));
     let _ = std::fs::create_dir_all(&air_log_dir);
 
-    let mut cmd = Command::new("node");
+    let (node_bin, node_is_bundled) = resolve_node_executable(app);
+    if let Ok(mut b) = state.node_bundled.lock() {
+        *b = node_is_bundled;
+    }
+
+    let mut cmd = Command::new(&node_bin);
     cmd.arg(script_path)
         .env("BRIDGE_HOST", &cfg.bridge_host)
         .env("BRIDGE_PORT", cfg.bridge_port.to_string())
@@ -292,6 +314,8 @@ fn spawn_bridge_child(app: &AppHandle, state: &BridgeProcessState) -> Result<u32
         .env("CASPAR_HOST", &cfg.caspar_host)
         .env("CASPAR_PORT", cfg.caspar_port.to_string())
         .env("CASPAR_CHANNEL", cfg.caspar_channel.to_string())
+        .env("OSC_ENABLED", "1")
+        .env("OSC_PORT", "6250")
         .env("AIRLOG_DIR", air_log_dir.as_os_str())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -352,6 +376,12 @@ fn current_bridge_status(state: &BridgeProcessState) -> BridgeRuntimeStatus {
         .map(|g| g.to_string_lossy().to_string())
         .unwrap_or_default();
 
+    let node_runtime = if state.node_bundled.lock().map(|g| *g).unwrap_or(false) {
+        "bundled".to_string()
+    } else {
+        "system".to_string()
+    };
+
     BridgeRuntimeStatus {
         running,
         pid,
@@ -364,6 +394,7 @@ fn current_bridge_status(state: &BridgeProcessState) -> BridgeRuntimeStatus {
         restart_count,
         last_error,
         air_log_dir,
+        node_runtime,
     }
 }
 
@@ -1341,6 +1372,7 @@ pub fn run() {
             restart_count: Mutex::new(0),
             last_error: Mutex::new(None),
             air_log_dir: Mutex::new(PathBuf::new()),
+            node_bundled: Mutex::new(false),
             shutting_down: Arc::new(AtomicBool::new(false)),
         })
         .setup(|app| {
@@ -1619,5 +1651,24 @@ mod tests {
         assert_eq!(compute_watchdog_backoff_secs(3), 8);
         assert_eq!(compute_watchdog_backoff_secs(4), 15);
         assert_eq!(compute_watchdog_backoff_secs(50), 15);
+    }
+
+    #[test]
+    fn node_candidate_picker_prefers_bundled_first() {
+        let root = std::env::temp_dir().join(format!("spliter-node-{}", Uuid::new_v4().simple()));
+        let first = root.join("missing.exe");
+        let second = root.join("bundled-node.exe");
+        let third = root.join("fallback-node.exe");
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        std::fs::write(&second, b"stub").expect("write second");
+        std::fs::write(&third, b"stub").expect("write third");
+
+        let picked = pick_existing_path(&[first, second.clone(), third]);
+        assert_eq!(picked, Some(second));
+
+        let none = pick_existing_path(&[root.join("nope.exe")]);
+        assert_eq!(none, None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
